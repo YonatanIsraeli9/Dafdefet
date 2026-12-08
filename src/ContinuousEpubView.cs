@@ -1,0 +1,205 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+namespace Dafdefet
+{
+    sealed class EpubChapterView
+    {
+        public int Index { get; private set; }
+        public EpubFlow Flow { get; private set; }
+        public FlowDocumentScrollViewer Viewer { get; private set; }
+
+        public EpubChapterView(int index, EpubFlow flow, FlowDocumentScrollViewer viewer)
+        {
+            Index = index;
+            Flow = flow;
+            Viewer = viewer;
+        }
+    }
+
+    sealed class ContinuousEpubView : ScrollViewer
+    {
+        private readonly List<EpubChapterView> chapters = new List<EpubChapterView>();
+        private readonly StackPanel pages = new StackPanel();
+        private readonly Border tail = new Border { IsHitTestVisible = false };
+        private readonly int count;
+        private readonly Func<int, bool, Task<EpubChapterView>> loadChapter;
+        private readonly Action<string> report;
+        private bool loading, closed, ready;
+        public bool Adjusting { get; private set; }
+
+        public ContinuousEpubView(int count, Func<int, bool, Task<EpubChapterView>> loadChapter, Action<string> report)
+        {
+            this.count = count;
+            this.loadChapter = loadChapter;
+            this.report = report;
+            Content = pages;
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            FlowDirection = FlowDirection.LeftToRight;
+            PanningMode = PanningMode.VerticalOnly;
+            pages.Children.Add(tail);
+            PreviewMouseWheel += Wheel;
+            ScrollChanged += Scrolled;
+        }
+
+        public async Task<EpubChapterView> PrepareAsync(int index)
+        {
+            var current = await loadChapter(index, false);
+            if (closed) return null;
+            Insert(0, current);
+            if (index + 1 < count)
+            {
+                var next = await loadChapter(index + 1, true);
+                if (closed) return null;
+                Insert(chapters.Count, next);
+            }
+            if (index > 0)
+            {
+                var previous = await loadChapter(index - 1, true);
+                if (closed) return null;
+                Insert(0, previous);
+            }
+            UpdateLayout();
+            FitTail();
+            return current;
+        }
+
+        public void BeginScrolling() { ready = true; }
+        public void Close() { closed = true; }
+
+        public EpubChapterView VisibleChapter()
+        {
+            EpubChapterView current = null;
+            foreach (var chapter in chapters)
+            {
+                if (current != null && ChapterTop(chapter) > VerticalOffset + 2) break;
+                current = chapter;
+            }
+            return current;
+        }
+
+        public double ChapterOffset(EpubChapterView chapter)
+        {
+            return Math.Max(0, Math.Min(1, (VerticalOffset - ChapterTop(chapter)) / Math.Max(1, chapter.Viewer.ActualHeight)));
+        }
+
+        public void ScrollToChapter(EpubChapterView chapter, double offset, bool fullChapter)
+        {
+            FitTail();
+            UpdateLayout();
+            var height = chapter.Viewer.ActualHeight;
+            var range = fullChapter ? height : Math.Max(0, height - ViewportHeight);
+            ScrollToVerticalOffset(ChapterTop(chapter) + range * Math.Max(0, Math.Min(1, offset)));
+            UpdateLayout();
+        }
+
+        public void ScrollWithinChapter(EpubChapterView chapter, double offset)
+        {
+            ScrollToVerticalOffset(Math.Max(0, ChapterTop(chapter) + offset));
+        }
+
+        public void ScrollBy(double amount)
+        {
+            if (amount == 0) return;
+            TryLoad(amount > 0);
+            ScrollToVerticalOffset(VerticalOffset + amount);
+        }
+
+        private double ChapterTop(EpubChapterView chapter)
+        {
+            return chapter.Viewer.TranslatePoint(new Point(), pages).Y;
+        }
+
+        private void Insert(int slot, EpubChapterView chapter)
+        {
+            chapters.Insert(slot, chapter);
+            pages.Children.Insert(slot, chapter.Viewer);
+        }
+
+        private void Remove(int slot)
+        {
+            chapters.RemoveAt(slot);
+            pages.Children.RemoveAt(slot);
+        }
+
+        private void FitTail()
+        {
+            if (chapters.Count == 0) return;
+            tail.Height = Math.Max(0, ViewportHeight - chapters[chapters.Count - 1].Viewer.ActualHeight);
+        }
+
+        private void Wheel(object sender, MouseWheelEventArgs e)
+        {
+            var lines = SystemParameters.WheelScrollLines;
+            var step = lines < 0 ? ViewportHeight : lines * 22;
+            ScrollBy(-e.Delta / 120.0 * step);
+            e.Handled = true;
+        }
+
+        private void Scrolled(object sender, ScrollChangedEventArgs e)
+        {
+            if (!ready || Adjusting || e.OriginalSource != this) return;
+            if (e.ViewportHeightChange != 0 || e.ExtentHeightChange != 0) FitTail();
+            if (e.VerticalChange != 0) TryLoad(e.VerticalChange > 0);
+        }
+
+        private async void TryLoad(bool forward)
+        {
+            if (!ready || closed || loading || Adjusting || chapters.Count == 0) return;
+            var room = Math.Max(80, ViewportHeight * .55);
+            if (forward ? ScrollableHeight - VerticalOffset > room : VerticalOffset > room) return;
+            var next = forward ? chapters[chapters.Count - 1].Index + 1 : chapters[0].Index - 1;
+            if (next < 0 || next >= count) return;
+
+            loading = true;
+            try
+            {
+                var chapter = await loadChapter(next, true);
+                if (closed) return;
+                var visible = VisibleChapter();
+                var originalTop = ChapterTop(visible);
+                var originalScroll = VerticalOffset;
+                Adjusting = true;
+                Insert(forward ? chapters.Count : 0, chapter);
+                UpdateLayout();
+                var anchor = chapters.IndexOf(visible);
+                // Retain the visible range and at least one chapter in either direction.
+                while (chapters.Count > 5)
+                {
+                    if (forward && anchor > 1)
+                    {
+                        Remove(0);
+                        anchor--;
+                    }
+                    else if (!forward && anchor < chapters.Count - 2 &&
+                            ChapterTop(chapters[chapters.Count - 1]) >
+                            ChapterTop(visible) + (originalScroll - originalTop) + ViewportHeight)
+                    {
+                        Remove(chapters.Count - 1);
+                    }
+                    else break;
+                    UpdateLayout();
+                }
+                FitTail();
+                UpdateLayout();
+                ScrollToVerticalOffset(originalScroll + ChapterTop(visible) - originalTop);
+                UpdateLayout();
+            }
+            catch (Exception ex)
+            {
+                if (!closed) report(ex.Message);
+            }
+            finally
+            {
+                Adjusting = false;
+                loading = false;
+            }
+        }
+    }
+}
