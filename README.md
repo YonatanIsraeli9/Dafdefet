@@ -1,5 +1,7 @@
 # דפדפת
 
+[![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)](https://github.com/YonatanIsraeli9/notebook/releases/latest) [![MIT License](https://img.shields.io/badge/License-MIT-green)](LICENSE) [![Latest release](https://img.shields.io/github/v/release/YonatanIsraeli9/notebook)](https://github.com/YonatanIsraeli9/notebook/releases/latest)
+
 קורא מקומי ונייד ל־Windows 10 ו־11 עם ממשק בעברית ותמיכה בספרים מימין לשמאל.
 
 ## הורדה
