@@ -505,7 +505,6 @@ namespace Dafdefet
         {
             CloseSettings();
             if (readerSettingsTimer != null) readerSettingsTimer.Stop();
-            readerPalettePending = false;
             StopReadingTime();
             CapturePosition();
             saveTimer.Stop();

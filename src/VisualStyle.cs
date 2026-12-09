@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
@@ -12,7 +14,16 @@ namespace Dafdefet
 {
     sealed partial class MainWindow
     {
-        private Brush headerFill, readerChrome, shelfAccent, accentText, track, pageInk;
+        // Keep brushes shared by the current controls and FlowDocuments so color changes preserve their layout.
+        private static readonly DependencyProperty PaletteColorProperty = DependencyProperty.RegisterAttached(
+            "PaletteColor", typeof(Color), typeof(MainWindow));
+        private readonly SolidColorBrush backdrop = PaletteBrush(), surface = PaletteBrush(),
+            ink = PaletteBrush(), muted = PaletteBrush(), border = PaletteBrush(),
+            accent = PaletteBrush(), accentInk = PaletteBrush(), soft = PaletteBrush(),
+            paper = PaletteBrush(), headerFill = PaletteBrush(), readerChrome = PaletteBrush(),
+            shelfAccent = PaletteBrush(), accentText = PaletteBrush(), track = PaletteBrush(),
+            pageInk = PaletteBrush(), clockFill = PaletteBrush(), clockMark = PaletteBrush(),
+            sparkFill = PaletteBrush(), sparkMark = PaletteBrush();
         private Border header;
         private ControlTemplate buttonSkin, capsuleSkin;
         private static readonly Dictionary<string, Geometry> iconPaths = new Dictionary<string, Geometry>();
@@ -119,44 +130,70 @@ namespace Dafdefet
             return (ControlTemplate)XamlReader.Parse(markup);
         }
 
-        private void Palette()
+        private void InitializePaletteResources()
         {
-            var dark = Prefs.Theme == "dark";
-            var sepia = Prefs.Theme == "sepia";
-            backdrop = FilteredColor(dark ? "#1E212B" : sepia ? "#F1ECE2" : "#F1EFE8", dark ? "#222328" : sepia ? "#F3ECE0" : "#F4F0E3");
-            surface = FilteredColor(dark ? "#282D3A" : sepia ? "#FBF6EC" : "#FAF8F2", dark ? "#2D3037" : sepia ? "#FCF5E7" : "#FBF7EB");
-            headerFill = FilteredColor(dark ? "#252935" : sepia ? "#F9F3E8" : "#FCFAF5", dark ? "#292B32" : sepia ? "#FBF3E3" : "#FCF8EB");
-            readerChrome = Color(dark ? "#282D3A" : sepia ? "#F8F0E1" : "#FFFDF8");
-            ink = Color(dark ? "#F4F0F9" : sepia ? "#3A3023" : "#27251F");
-            pageInk = Color(dark ? "#EEEAF3" : sepia ? "#493F31" : "#39362E");
-            muted = Color(dark ? "#C1C5D5" : sepia ? "#74634A" : "#6F695D");
-            border = Color(dark ? "#444A5B" : sepia ? "#E3D8C3" : "#E3DFD5");
-            accent = Color(dark ? "#D8BCEB" : sepia ? "#82643C" : "#72548B");
-            accentText = Color(dark ? "#E2CAEF" : sepia ? "#755833" : "#614475");
-            accentInk = Color(dark ? "#262017" : "#FFFFFF");
-            soft = Color(dark ? "#38354A" : sepia ? "#EFE5D2" : "#EEE4F2");
-            track = Color(dark ? "#4B4D62" : sepia ? "#E1D5BF" : "#E1DDD3");
-            paper = Color(dark ? "#232631" : sepia ? "#F5EFDF" : "#F8F5EC");
-            shelfAccent = Color(dark ? "#A6977C" : sepia ? "#A48859" : "#9982AA");
             Resources["DafdefetAccent"] = accent;
             Resources["DafdefetQuiet"] = soft;
             Resources["DafdefetSurface"] = surface;
-            ApplyScrollBarTheme(dark);
-            buttonSkin = null;
-            capsuleSkin = null;
+            Resources["DafdefetScrollTrack"] = readerChrome;
+            Resources["DafdefetScrollThumb"] = muted;
+            Resources[typeof(ScrollBar)] = scrollBarStyle ?? (scrollBarStyle = CreateScrollBarStyle());
         }
 
-        private Brush FilteredColor(string normal, string medium)
+        private void ApplyPalette()
+        {
+            var dark = Prefs.Theme == "dark";
+            var sepia = Prefs.Theme == "sepia";
+            backdrop.SetValue(PaletteColorProperty, FilteredColor(dark ? "#1E212B" : sepia ? "#F1ECE2" : "#F1EFE8", dark ? "#222328" : sepia ? "#F3ECE0" : "#F4F0E3"));
+            surface.SetValue(PaletteColorProperty, FilteredColor(dark ? "#282D3A" : sepia ? "#FBF6EC" : "#FAF8F2", dark ? "#2D3037" : sepia ? "#FCF5E7" : "#FBF7EB"));
+            headerFill.SetValue(PaletteColorProperty, FilteredColor(dark ? "#252935" : sepia ? "#F9F3E8" : "#FCFAF5", dark ? "#292B32" : sepia ? "#FBF3E3" : "#FCF8EB"));
+            SetPaletteColor(readerChrome, dark ? "#282D3A" : sepia ? "#F8F0E1" : "#FFFDF8");
+            SetPaletteColor(ink, dark ? "#F4F0F9" : sepia ? "#3A3023" : "#27251F");
+            SetPaletteColor(pageInk, dark ? "#EEEAF3" : sepia ? "#493F31" : "#39362E");
+            SetPaletteColor(muted, dark ? "#C1C5D5" : sepia ? "#74634A" : "#6F695D");
+            SetPaletteColor(border, dark ? "#444A5B" : sepia ? "#E3D8C3" : "#E3DFD5");
+            SetPaletteColor(accent, dark ? "#D8BCEB" : sepia ? "#82643C" : "#72548B");
+            SetPaletteColor(accentText, dark ? "#E2CAEF" : sepia ? "#755833" : "#614475");
+            SetPaletteColor(accentInk, dark ? "#262017" : "#FFFFFF");
+            SetPaletteColor(soft, dark ? "#38354A" : sepia ? "#EFE5D2" : "#EEE4F2");
+            SetPaletteColor(track, dark ? "#4B4D62" : sepia ? "#E1D5BF" : "#E1DDD3");
+            SetPaletteColor(paper, dark ? "#232631" : sepia ? "#F5EFDF" : "#F8F5EC");
+            SetPaletteColor(shelfAccent, dark ? "#A6977C" : sepia ? "#A48859" : "#9982AA");
+            SetPaletteColor(clockFill, dark ? "#314546" : "#E3EFE8");
+            SetPaletteColor(clockMark, dark ? "#B3DBCF" : "#32645B");
+            SetPaletteColor(sparkFill, dark ? "#4A3D35" : "#F5E8D1");
+            SetPaletteColor(sparkMark, dark ? "#F2CF99" : "#785322");
+            ApplyScrollBarTheme(dark);
+        }
+
+        private static SolidColorBrush PaletteBrush()
+        {
+            // WPF can freeze a brush when a template uses it as a resource. A bound brush stays live.
+            var brush = new SolidColorBrush();
+            BindingOperations.SetBinding(brush, SolidColorBrush.ColorProperty,
+                new Binding { Source = brush, Path = new PropertyPath(PaletteColorProperty), Mode = BindingMode.OneWay });
+            return brush;
+        }
+
+        private static void SetPaletteColor(SolidColorBrush brush, string hex)
+        {
+            brush.SetValue(PaletteColorProperty, ParseColor(hex));
+        }
+
+        private static Color ParseColor(string hex)
+        {
+            return (Color)ColorConverter.ConvertFromString(hex);
+        }
+
+        private Color FilteredColor(string normal, string medium)
         {
             var strength = Prefs.FilterLevel * .5;
-            if (strength == 0) return Color(normal);
-            var from = (Color)ColorConverter.ConvertFromString(normal);
-            var to = (Color)ColorConverter.ConvertFromString(medium);
+            var from = ParseColor(normal);
+            if (strength == 0) return from;
+            var to = ParseColor(medium);
             Func<byte, byte, byte> mix = (a, b) => (byte)Math.Max(0, Math.Min(255,
                 a + Math.Round((b - a) * strength, MidpointRounding.AwayFromZero)));
-            var brush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(mix(from.R, to.R), mix(from.G, to.G), mix(from.B, to.B)));
-            brush.Freeze();
-            return brush;
+            return System.Windows.Media.Color.FromRgb(mix(from.R, to.R), mix(from.G, to.G), mix(from.B, to.B));
         }
 
         private static DropShadowEffect Shadow(double radius, double depth, double opacity)
@@ -217,11 +254,8 @@ namespace Dafdefet
 
         private Border IconTile(string glyph, double side = 39)
         {
-            var dark = Prefs.Theme == "dark";
-            var fill = glyph == "clock" ? Color(dark ? "#314546" : "#E3EFE8") :
-                glyph == "spark" ? Color(dark ? "#4A3D35" : "#F5E8D1") : soft;
-            var mark = glyph == "clock" ? Color(dark ? "#B3DBCF" : "#32645B") :
-                glyph == "spark" ? Color(dark ? "#F2CF99" : "#785322") : accentText;
+            var fill = glyph == "clock" ? clockFill : glyph == "spark" ? sparkFill : soft;
+            var mark = glyph == "clock" ? clockMark : glyph == "spark" ? sparkMark : accentText;
             return new Border { Width = side, Height = side, Background = fill, CornerRadius = new CornerRadius(12),
                 Child = Glyph(glyph, mark, side >= 54 ? 28 : 18) };
         }

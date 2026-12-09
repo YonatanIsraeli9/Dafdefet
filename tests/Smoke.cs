@@ -168,6 +168,7 @@ namespace Dafdefet
             Require(library.Data.Preferences.FilterLevel == 1 && filteredShelf.B < shelfColor.B,
                 "The shelf palette reacts to the blue light setting");
             Press(SettingButton((Border)shelfPane.GetValue(reader), "מסנן אור כחול", "כבוי"));
+            await VerifyAppearance(reader, null, "Shelf");
             typeof(MainWindow).GetMethod("CloseSettings", flags).Invoke(reader, null);
             await Ready(reader);
             await VerifyCollectionDialog(reader, library, saved, flags);
@@ -236,6 +237,7 @@ namespace Dafdefet
             textSize.Value = initialSize;
             for (var i = 0; i < 25 && ((FlowDocumentScrollViewer)viewer.GetValue(reader)).Document.FontSize != initialSize; i++)
                 await Task.Delay(50);
+            await VerifyAppearance(reader, saved, "EPUB chapter");
             typeof(MainWindow).GetMethod("CloseSettings", flags).Invoke(reader, null);
             capture.Invoke(reader, null);
             var versionedOffset = saved.Offset;
@@ -286,6 +288,7 @@ namespace Dafdefet
             view = (ContinuousEpubView)scroller.GetValue(reader);
             Require(view.VisibleChapter().Index == 3 && Math.Abs(view.ChapterOffset(view.VisibleChapter()) - savedOffset) < .04,
                 "Restore the continuous reading location after reopening");
+            await VerifyAppearance(reader, saved, "EPUB continuous");
             exit.Invoke(reader, null);
             await VerifyEpubSpread(reader, saved, open, exit, flags);
             library.Data.Preferences.BlueLightLevel = 0;
@@ -306,9 +309,25 @@ namespace Dafdefet
             await CheckPdfPages(reader, flags, savedPdf, 2, "עמוד 3", "עמוד 4");
             meter.Value = 4;
             await CheckPdfPages(reader, flags, savedPdf, 4, "עמוד 4", "עמוד 5");
+            reader.Width = Math.Min(reader.Width, 1100);
+            await Ready(reader);
+            var zoom = typeof(MainWindow).GetMethod("ZoomPdf", flags);
+            zoom.Invoke(reader, new object[] { 2.5 });
+            var busy = typeof(MainWindow).GetField("readerBusy", flags);
+            for (var i = 0; i < 40 && (bool)busy.GetValue(reader); i++) await Task.Delay(40);
+            await Ready(reader);
+            var zoomed = (ScrollViewer)scroller.GetValue(reader);
+            zoomed.ScrollToHorizontalOffset(zoomed.ScrollableWidth * .4);
+            zoomed.ScrollToVerticalOffset(zoomed.ScrollableHeight * .3);
+            await Ready(reader);
+            Require(zoomed.HorizontalOffset > 0 && zoomed.VerticalOffset > 0, "Zoomed PDF has a position on both scroll axes");
+            await VerifyAppearance(reader, savedPdf, "PDF spread");
+            zoom.Invoke(reader, new object[] { .4 });
+            reader.Width = wide;
             Press(spreadToggle);
             var page = (await CheckPdfPages(reader, flags, savedPdf, 4, "עמוד 5"))[0];
             Require(AutomationProperties.GetItemStatus(spreadToggle) == "כבוי", "PDF toolbar indicates single page mode");
+            await VerifyAppearance(reader, savedPdf, "PDF single page");
 
             typeof(MainWindow).GetMethod("Settings", flags).Invoke(reader, new object[] { true });
             await Ready(reader);
@@ -464,6 +483,122 @@ namespace Dafdefet
             await (Task)navigate.Invoke(reader, new object[] { 4, 0.0, 0.0, null, null, false });
             await (Task)navigate.Invoke(reader, new object[] { mark.Position, mark.Offset, mark.Horizontal, null, null, mark.FullChapterOffset });
             Require(view.CurrentPage == 1 && Math.Abs(view.PageOffset - mark.Offset) < .03, "Navigate to a continuous PDF bookmark");
+            await VerifyAppearance(reader, book, "PDF continuous");
+        }
+
+        private static async Task VerifyAppearance(MainWindow reader, Book book, string mode)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(MainWindow);
+            var library = (Library)type.GetField("library", flags).GetValue(reader);
+            var preferences = library.Data.Preferences;
+            var paneField = type.GetField("settingsPane", flags);
+            var tintField = type.GetField("warmingLayer", flags);
+            var renderField = type.GetField("renderVersion", flags);
+            var busyField = type.GetField("readerBusy", flags);
+            var spreadField = type.GetField("epubSpread", flags);
+            var scrollField = type.GetField(book == null ? "libraryScroll" : "readingScroll", flags);
+            var wasOpen = paneField.GetValue(reader) != null;
+            if (!wasOpen) type.GetMethod("Settings", flags).Invoke(reader, new object[] { book != null });
+            await Ready(reader);
+            var pane = (Border)paneField.GetValue(reader);
+            var root = reader.Content;
+            var viewport = (ContentControl)type.GetField("viewport", flags).GetValue(reader);
+            var content = viewport == null ? null : viewport.Content;
+            var render = renderField.GetValue(reader);
+            var scroll = (ScrollViewer)scrollField.GetValue(reader);
+            var vertical = scroll == null ? 0 : scroll.VerticalOffset;
+            var horizontal = scroll == null ? 0 : scroll.HorizontalOffset;
+            var spread = (FlowDocumentPageViewer)spreadField.GetValue(reader);
+            var page = spread == null ? 0 : spread.MasterPageNumber;
+            var firstPage = spread == null ? null : FindVisual<DocumentPageView>(spread, view => view.PageNumber == page - 1);
+            var firstDocumentPage = firstPage == null ? null : firstPage.DocumentPage;
+            var position = book == null ? 0 : book.Position;
+            var offset = book == null ? 0 : book.Offset;
+            var horizontalOffset = book == null ? 0 : book.Horizontal;
+            var fullChapter = book != null && book.FullChapterOffset;
+            var originalTheme = preferences.Theme;
+            var originalLevel = preferences.FilterLevel;
+            var themeKeys = new[] { "light", "sepia", "dark" };
+            var themeLabels = new[] { "בהיר", "ספיה", "כהה" };
+            var filterLabels = new[] { "כבוי", "חלש", "בינוני", "חזק" };
+            var pageColors = new[] { "#F8F5EC", "#F5EFDF", "#232631" };
+            var shelfColors = new[,]
+            {
+                { "#F1EFE8", "#F3F0E5", "#F4F0E3", "#F6F1E0" },
+                { "#F1ECE2", "#F2ECE1", "#F3ECE0", "#F4ECDF" },
+                { "#1E212B", "#202229", "#222328", "#242426" }
+            };
+            var themeTimes = new System.Collections.Generic.List<double>();
+            var filterTimes = new System.Collections.Generic.List<double>();
+            var stable = true;
+            Func<int, int, bool, Task> change = async (theme, level, changingTheme) =>
+            {
+                var expected = (Color)ColorConverter.ConvertFromString(book == null ? shelfColors[theme, level] : pageColors[theme]);
+                var button = SettingButton((Border)paneField.GetValue(reader), changingTheme ? "ערכת צבעים" : "מסנן אור כחול",
+                    changingTheme ? themeLabels[theme] : filterLabels[level]);
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                Press(button);
+                await Ready(reader);
+                while (watch.ElapsedMilliseconds < 2000 &&
+                    (((SolidColorBrush)((Grid)reader.Content).Background).Color != expected ||
+                        (bool)busyField.GetValue(reader)))
+                {
+                    await Task.Delay(1);
+                    await Ready(reader);
+                }
+                (changingTheme ? themeTimes : filterTimes).Add(watch.Elapsed.TotalMilliseconds);
+                var tint = (Border)tintField.GetValue(reader);
+                var shown = (ScrollViewer)scrollField.GetValue(reader);
+                Require(((SolidColorBrush)((Grid)reader.Content).Background).Color == expected &&
+                    (book == null || tint.Opacity == level / 3.0 &&
+                        tint.Visibility == (level == 0 ? Visibility.Collapsed : Visibility.Visible)), mode + " appearance");
+                if (changingTheme && level == originalLevel && theme != 1 && book != null && book.Format == "EPUB")
+                    VerifyRenderedText((ContentControl)type.GetField("viewport", flags).GetValue(reader), theme == 2);
+                stable &= ReferenceEquals(root, reader.Content) && ReferenceEquals(pane, paneField.GetValue(reader)) &&
+                    Equals(render, renderField.GetValue(reader)) &&
+                    (viewport == null || ReferenceEquals(content, viewport.Content)) &&
+                    ReferenceEquals(scroll, shown) &&
+                    (scroll == null || scroll.VerticalOffset == vertical && scroll.HorizontalOffset == horizontal) &&
+                    (spread == null || spread.MasterPageNumber == page) &&
+                    (firstPage == null || ReferenceEquals(firstDocumentPage, firstPage.DocumentPage)) &&
+                    (book == null || book.Position == position && book.Offset == offset &&
+                        book.Horizontal == horizontalOffset && book.FullChapterOffset == fullChapter);
+            };
+            var current = Array.IndexOf(themeKeys, originalTheme);
+            for (var levelOffset = 1; levelOffset <= filterLabels.Length; levelOffset++)
+            {
+                var level = (originalLevel + levelOffset) % filterLabels.Length;
+                await change(current, level, false);
+                for (var i = 1; i <= themeKeys.Length; i++)
+                    await change((current + i) % themeKeys.Length, level, true);
+            }
+            Console.WriteLine("{0}: theme {1:F1} ms median, {2:F1} ms max; filter {3:F1} ms median, {4:F1} ms max; stable: {5}",
+                mode, Median(themeTimes), themeTimes.Max(), Median(filterTimes), filterTimes.Max(), stable);
+            Require(stable, mode + " retains the view, pagination and exact reading position across appearance changes");
+            if (!wasOpen) type.GetMethod("CloseSettings", flags).Invoke(reader, null);
+        }
+
+        private static double Median(System.Collections.Generic.IEnumerable<double> times)
+        {
+            var sorted = times.OrderBy(value => value).ToArray();
+            return (sorted[(sorted.Length - 1) / 2] + sorted[sorted.Length / 2]) / 2;
+        }
+
+        private static void VerifyRenderedText(ContentControl viewport, bool dark)
+        {
+            var width = (int)viewport.ActualWidth;
+            var height = (int)viewport.ActualHeight;
+            var frame = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            frame.Render(viewport);
+            // Exclude the scrollbars and page edges. The sample EPUB chapters contain only text.
+            var area = new Int32Rect(40, 40, width - 80, height - 80);
+            var pixels = new byte[area.Width * area.Height * 4];
+            frame.CopyPixels(area, pixels, area.Width * 4, 0);
+            var inkPixels = 0;
+            for (var i = 0; i < pixels.Length; i += 4)
+                if (pixels[i + 3] > 200 && (dark ? pixels[i] > 180 : pixels[i] < 100)) inkPixels++;
+            Require(inkPixels > 100, "Visible EPUB text is rendered with the current theme");
         }
 
         private static async Task<Image[]> CheckPdfPages(MainWindow window, BindingFlags flags, Book book, int position,
@@ -530,16 +665,11 @@ namespace Dafdefet
             var second = FindVisual<DocumentPageView>(viewer, item => item.PageNumber == 1);
             Require(first != null && second != null && first.ActualWidth > 0 && second.ActualWidth > 0,
                 "EPUB has two visible full page surfaces");
-            typeof(MainWindow).GetMethod("Settings", flags).Invoke(reader, new object[] { true });
-            await Ready(reader);
-            var pane = (Border)typeof(MainWindow).GetField("settingsPane", flags).GetValue(reader);
-            Press(SettingButton(pane, "מסנן אור כחול", "חזק"));
-            Require(ReferenceEquals(viewer, spreadField.GetValue(reader)), "Changing blue light intensity does not repaginate EPUB");
-            typeof(MainWindow).GetMethod("CloseSettings", flags).Invoke(reader, null);
             var turn = typeof(MainWindow).GetMethod("MoveUnit", flags);
             turn.Invoke(reader, new object[] { 1 });
             await Ready(reader);
             Require(viewer.MasterPageNumber == 3 && saved.Offset > 0, "EPUB turns a spread within the same chapter");
+            await VerifyAppearance(reader, saved, "EPUB spread");
             exit.Invoke(reader, null);
             await (Task)open.Invoke(reader, new object[] { saved });
             await Ready(reader);

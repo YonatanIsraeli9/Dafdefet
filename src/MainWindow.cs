@@ -59,7 +59,6 @@ namespace Dafdefet
     {
         private readonly Library library;
         private Preferences Prefs { get { return library.Data.Preferences; } }
-        private Brush backdrop, surface, ink, muted, border, accent, accentInk, soft, paper;
         private Grid shell;
         private WrapPanel toolbar;
         private Border warmingLayer;
@@ -96,6 +95,7 @@ namespace Dafdefet
             }
             saveTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
             saveTimer.Tick += delegate { saveTimer.Stop(); Save(false); };
+            InitializePaletteResources();
             ConfigureReadingActivity();
             Closing += delegate
             {
@@ -244,7 +244,7 @@ namespace Dafdefet
         {
             var settingsOffset = settingsScroll == null ? 0 : settingsScroll.VerticalOffset;
             RemoveSettingsPane();
-            Palette();
+            ApplyPalette();
             Background = backdrop;
             Foreground = ink;
             shell = new Grid { Background = backdrop };

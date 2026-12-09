@@ -8,7 +8,7 @@ namespace Dafdefet
 {
     sealed partial class MainWindow
     {
-        private bool settingsOpen, readerPalettePending;
+        private bool settingsOpen;
         private Border settingsPane;
         private ScrollViewer settingsScroll;
         private SizeChangedEventHandler fitSettings;
@@ -155,24 +155,20 @@ namespace Dafdefet
             savePreferencesTimer.Stop();
             savePreferencesTimer.Start();
             ApplyBlueLightFilter();
+            if (palette)
+            {
+                ApplyPalette();
+                ApplyCaption();
+            }
             if (active != null)
             {
-                if (palette || layout) ScheduleReaderSettings(palette, immediate);
-            }
-            else if (palette)
-            {
-                var offset = libraryScroll == null ? 0 : libraryScroll.VerticalOffset;
-                ShowLibrary();
-                var view = libraryScroll;
-                if (offset > 0)
-                    Dispatcher.BeginInvoke(new Action(() => view.ScrollToVerticalOffset(offset)), DispatcherPriority.Loaded);
+                if (layout) ScheduleReaderSettings(immediate);
             }
             else if (covers) RenderCards();
         }
 
-        private void ScheduleReaderSettings(bool palette, bool immediate)
+        private void ScheduleReaderSettings(bool immediate)
         {
-            readerPalettePending |= palette;
             if (readerSettingsTimer == null)
             {
                 readerSettingsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(85) };
@@ -186,14 +182,8 @@ namespace Dafdefet
         {
             if (readerBusy) return;
             readerSettingsTimer.Stop();
-            if (active == null) { readerPalettePending = false; return; }
+            if (active == null) return;
             CapturePosition();
-            if (readerPalettePending)
-            {
-                readerPalettePending = false;
-                readingScroll = null;
-                MakeReader();
-            }
             await Navigate(active.Position, active.Offset, active.Horizontal, fullChapter: active.FullChapterOffset);
         }
 
