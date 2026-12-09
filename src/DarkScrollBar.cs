@@ -7,21 +7,17 @@ namespace Dafdefet
 {
     sealed partial class MainWindow
     {
-        private static Style darkScrollBar;
+        private static readonly DependencyProperty UseDarkScrollBarProperty = DependencyProperty.RegisterAttached(
+            "UseDarkScrollBar", typeof(bool), typeof(MainWindow),
+            new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits));
+        private static Style scrollBarStyle;
 
         private void ApplyScrollBarTheme(bool dark)
         {
-            if (!dark || SystemParameters.HighContrast)
-            {
-                Resources.Remove(typeof(ScrollBar));
-                return;
-            }
-            Resources["DafdefetScrollTrack"] = readerChrome;
-            Resources["DafdefetScrollThumb"] = muted;
-            Resources[typeof(ScrollBar)] = darkScrollBar ?? (darkScrollBar = CreateDarkScrollBar());
+            SetValue(UseDarkScrollBarProperty, dark && !SystemParameters.HighContrast);
         }
 
-        private static Style CreateDarkScrollBar()
+        private static Style CreateScrollBarStyle()
         {
             var template = (ControlTemplate)XamlReader.Parse("<ControlTemplate" + XamlNamespaces + @" TargetType='ScrollBar'>
                 <DockPanel Background='{DynamicResource DafdefetScrollTrack}' SnapsToDevicePixels='True'>
@@ -86,7 +82,9 @@ namespace Dafdefet
                 </ControlTemplate.Triggers>
             </ControlTemplate>");
             var style = new Style(typeof(ScrollBar));
-            style.Setters.Add(new Setter(Control.TemplateProperty, template));
+            var dark = new Trigger { Property = UseDarkScrollBarProperty, Value = true };
+            dark.Setters.Add(new Setter(Control.TemplateProperty, template));
+            style.Triggers.Add(dark);
             return style;
         }
     }

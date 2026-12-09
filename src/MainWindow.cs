@@ -46,12 +46,12 @@ namespace Dafdefet
             FinishShutdown();
         }
 
-        internal static void FinishShutdown()
+        internal static void FinishShutdown(uint exitCode = 0)
         {
             if (!PdfBook.UsedWindowsPdf) return;
             // The Windows PDF runtime can stall process teardown after WPF has exited.
             // Reader state is already saved and the window and library mutex are closed.
-            TerminateProcess(new IntPtr(-1), 0); // Windows pseudo-handle for the current process.
+            TerminateProcess(new IntPtr(-1), exitCode); // Windows pseudo-handle for the current process.
         }
     }
 
@@ -59,7 +59,6 @@ namespace Dafdefet
     {
         private readonly Library library;
         private Preferences Prefs { get { return library.Data.Preferences; } }
-        private Brush backdrop, surface, ink, muted, border, accent, accentInk, soft, paper;
         private Grid shell;
         private WrapPanel toolbar;
         private Border warmingLayer;
@@ -94,16 +93,17 @@ namespace Dafdefet
             {
                 using (icon) Icon = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
             }
-            saveTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+            saveTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background);
             saveTimer.Tick += delegate { saveTimer.Stop(); Save(false); };
+            InitializePaletteResources();
             ConfigureReadingActivity();
             Closing += delegate
             {
                 StopReadingTime();
                 CapturePosition();
                 saveTimer.Stop();
-                if (savePreferencesTimer != null) savePreferencesTimer.Stop();
-                if (readerSettingsTimer != null) readerSettingsTimer.Stop();
+                CancelReaderSettings();
+                CancelMeterNavigation();
                 Save(true);
             };
             Closed += delegate
@@ -244,7 +244,7 @@ namespace Dafdefet
         {
             var settingsOffset = settingsScroll == null ? 0 : settingsScroll.VerticalOffset;
             RemoveSettingsPane();
-            Palette();
+            ApplyPalette();
             Background = backdrop;
             Foreground = ink;
             shell = new Grid { Background = backdrop };
@@ -303,6 +303,13 @@ namespace Dafdefet
                 if (showError) MessageBox.Show(this, ex.Message, "שמירת הספרייה נכשלה", MessageBoxButton.OK, MessageBoxImage.Error);
                 else Notify("שמירת הספרייה נכשלה. " + ex.Message);
             }
+        }
+
+        private void ScheduleSave(int milliseconds = 650)
+        {
+            saveTimer.Stop();
+            saveTimer.Interval = TimeSpan.FromMilliseconds(milliseconds);
+            saveTimer.Start();
         }
 
         private async void SelectFiles()

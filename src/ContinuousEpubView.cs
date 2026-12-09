@@ -30,9 +30,13 @@ namespace Dafdefet
         private readonly Func<int, bool, Task<EpubChapterView>> loadChapter;
         private readonly Action<string> report;
         private bool loading, closed, ready;
+        private bool? pendingScrollDirection;
+        private double restorationTail;
         public bool Adjusting { get; private set; }
+        public IEnumerable<EpubChapterView> Chapters { get { return chapters; } }
 
-        public ContinuousEpubView(int count, Func<int, bool, Task<EpubChapterView>> loadChapter, Action<string> report)
+        public ContinuousEpubView(int count, EpubChapterView current,
+            Func<int, bool, Task<EpubChapterView>> loadChapter, Action<string> report)
         {
             this.count = count;
             this.loadChapter = loadChapter;
@@ -44,34 +48,24 @@ namespace Dafdefet
             FlowDirection = FlowDirection.LeftToRight;
             PanningMode = PanningMode.VerticalOnly;
             pages.Children.Add(tail);
+            Insert(0, current);
             PreviewMouseWheel += Wheel;
             ScrollChanged += Scrolled;
         }
 
-        public async Task<EpubChapterView> PrepareAsync(int index)
+        public async void BeginScrolling()
         {
-            var current = await loadChapter(index, false);
-            if (closed) return null;
-            Insert(0, current);
-            if (index + 1 < count)
-            {
-                var next = await loadChapter(index + 1, true);
-                if (closed) return null;
-                Insert(chapters.Count, next);
-            }
-            if (index > 0)
-            {
-                var previous = await loadChapter(index - 1, true);
-                if (closed) return null;
-                Insert(0, previous);
-            }
-            UpdateLayout();
-            FitTail();
-            return current;
+            if (ready) return;
+            ready = true;
+            // Paint the current chapter before formatting its neighbors.
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.SystemIdle);
+            await LoadAdjacent(true, true);
+            await LoadAdjacent(false, true);
         }
 
-        public void BeginScrolling() { ready = true; }
         public void Close() { closed = true; }
+        public void Detach(EpubChapterView chapter) { Remove(chapters.IndexOf(chapter)); }
+        public EpubChapterView FindChapter(int index) { return chapters.Find(chapter => chapter.Index == index); }
 
         public EpubChapterView VisibleChapter()
         {
@@ -86,22 +80,26 @@ namespace Dafdefet
 
         public double ChapterOffset(EpubChapterView chapter)
         {
-            return Math.Max(0, Math.Min(1, (VerticalOffset - ChapterTop(chapter)) / Math.Max(1, chapter.Viewer.ActualHeight)));
+            return Math.Max(0, Math.Min(1, ChapterScroll(chapter) / Math.Max(1, chapter.Viewer.ActualHeight)));
         }
+
+        public double ChapterScroll(EpubChapterView chapter) { return VerticalOffset - ChapterTop(chapter); }
 
         public void ScrollToChapter(EpubChapterView chapter, double offset, bool fullChapter)
         {
-            FitTail();
             UpdateLayout();
             var height = chapter.Viewer.ActualHeight;
             var range = fullChapter ? height : Math.Max(0, height - ViewportHeight);
-            ScrollToVerticalOffset(ChapterTop(chapter) + range * Math.Max(0, Math.Min(1, offset)));
+            ScrollWithinChapter(chapter, range * Math.Max(0, Math.Min(1, offset)));
             UpdateLayout();
         }
 
         public void ScrollWithinChapter(EpubChapterView chapter, double offset)
         {
-            ScrollToVerticalOffset(Math.Max(0, ChapterTop(chapter) + offset));
+            var target = Math.Max(0, ChapterTop(chapter) + offset);
+            ReserveRestorationSpace(target);
+            FitTail();
+            ScrollToVerticalOffset(target);
         }
 
         public void ScrollBy(double amount)
@@ -131,7 +129,16 @@ namespace Dafdefet
         private void FitTail()
         {
             if (chapters.Count == 0) return;
-            tail.Height = Math.Max(0, ViewportHeight - chapters[chapters.Count - 1].Viewer.ActualHeight);
+            tail.Height = Math.Max(restorationTail, ViewportHeight - chapters[chapters.Count - 1].Viewer.ActualHeight);
+        }
+
+        private void ReserveRestorationSpace(double target)
+        {
+            var last = chapters[chapters.Count - 1];
+            // The following chapter may still be loading. Keep the restored viewport from clamping
+            // to the current extent and moving again when the chapter appears.
+            restorationTail = last.Index + 1 < count
+                ? Math.Max(0, target + ViewportHeight - ChapterTop(last) - last.Viewer.ActualHeight) : 0;
         }
 
         private void Wheel(object sender, MouseWheelEventArgs e)
@@ -151,9 +158,19 @@ namespace Dafdefet
 
         private async void TryLoad(bool forward)
         {
+            if (loading)
+            {
+                pendingScrollDirection = forward;
+                return;
+            }
+            await LoadAdjacent(forward, false);
+        }
+
+        private async Task LoadAdjacent(bool forward, bool preload)
+        {
             if (!ready || closed || loading || Adjusting || chapters.Count == 0) return;
             var room = Math.Max(80, ViewportHeight * .55);
-            if (forward ? ScrollableHeight - VerticalOffset > room : VerticalOffset > room) return;
+            if (!preload && (forward ? ScrollableHeight - VerticalOffset > room : VerticalOffset > room)) return;
             var next = forward ? chapters[chapters.Count - 1].Index + 1 : chapters[0].Index - 1;
             if (next < 0 || next >= count) return;
 
@@ -161,7 +178,17 @@ namespace Dafdefet
             try
             {
                 var chapter = await loadChapter(next, true);
-                if (closed) return;
+                if (closed || chapter == null) return;
+                if (forward && chapters.Count < 5)
+                {
+                    Adjusting = true;
+                    Insert(chapters.Count, chapter);
+                    UpdateLayout();
+                    ReserveRestorationSpace(VerticalOffset);
+                    FitTail();
+                    return;
+                }
+                UpdateLayout();
                 var visible = VisibleChapter();
                 var originalTop = ChapterTop(visible);
                 var originalScroll = VerticalOffset;
@@ -186,6 +213,7 @@ namespace Dafdefet
                     else break;
                     UpdateLayout();
                 }
+                if (forward) ReserveRestorationSpace(originalScroll + ChapterTop(visible) - originalTop);
                 FitTail();
                 UpdateLayout();
                 ScrollToVerticalOffset(originalScroll + ChapterTop(visible) - originalTop);
@@ -199,6 +227,9 @@ namespace Dafdefet
             {
                 Adjusting = false;
                 loading = false;
+                var pending = pendingScrollDirection;
+                pendingScrollDirection = null;
+                if (pending.HasValue) TryLoad(pending.Value);
             }
         }
     }

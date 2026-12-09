@@ -54,18 +54,13 @@ namespace Dafdefet
         private void ChangeSpreadMode()
         {
             SetTwoPages(!Prefs.TwoPages);
-            if (settingsOpen)
-            {
-                var offset = settingsScroll == null ? 0 : settingsScroll.VerticalOffset;
-                RemoveSettingsPane();
-                AttachSettings(offset);
-            }
         }
 
         private void SetTwoPages(bool enabled)
         {
             if (Prefs.TwoPages == enabled) return;
-            ApplyVisualPreference(() => Prefs.TwoPages = enabled, layout: true, immediate: true);
+            ApplyVisualPreference(() => Prefs.TwoPages = enabled, readerChange: ReaderChange.View);
+            if (selectSpreadSetting != null) selectSpreadSetting(enabled ? 1 : 0);
             StyleSpreadButton();
         }
 
@@ -127,8 +122,7 @@ namespace Dafdefet
                     if (lastCapturedSpreadPage != epubSpread.MasterPageNumber)
                     {
                         CapturePosition();
-                        saveTimer.Stop();
-                        saveTimer.Start();
+                        ScheduleSave();
                     }
                     UpdateLocation();
                 }
@@ -163,18 +157,22 @@ namespace Dafdefet
 
         private void CaptureSpreadOffset()
         {
-            var paginator = Paginator(epubSpread);
-            var index = epubSpread.MasterPageNumber - 1;
-            if (index < 0) return;
-            var page = paginator.GetPage(index);
-            if (page == DocumentPage.Missing) return;
-            var pointer = paginator.GetPagePosition(page) as TextPointer;
+            var pointer = SpreadPosition();
             if (pointer == null) return;
             var start = flow.Document.ContentStart;
             var length = Math.Max(1, start.GetOffsetToPosition(flow.Document.ContentEnd));
             active.Offset = start.GetOffsetToPosition(pointer) / (double)length;
             active.FullChapterOffset = true;
-            lastCapturedSpreadPage = index + 1;
+            lastCapturedSpreadPage = epubSpread.MasterPageNumber;
+        }
+
+        private TextPointer SpreadPosition()
+        {
+            var index = epubSpread.MasterPageNumber - 1;
+            if (index < 0) return null;
+            var paginator = Paginator(epubSpread);
+            var page = paginator.GetPage(index);
+            return page == DocumentPage.Missing ? null : paginator.GetPagePosition(page) as TextPointer;
         }
 
         private bool TryTurnEpubSpread(int direction)
@@ -193,10 +191,18 @@ namespace Dafdefet
             return !paginator.IsPageCountValid || SpreadStart(epubSpread.MasterPageNumber) + 2 <= epubSpread.PageCount;
         }
 
+        private void UpdatePdfDirection()
+        {
+            var pages = readingScroll == null ? null : readingScroll.Content as StackPanel;
+            if (pages != null) pages.FlowDirection = IsPdfRtl ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+            if (readerMeter != null) readerMeter.IsDirectionReversed = IsPdfRtl;
+        }
+
         private async Task<BitmapImage> RenderPdfPage(PdfBook document, int index, int width)
         {
             var needed = ((width + 127) / 128) * 128;
-            var cached = pdfPageCache.FirstOrDefault(page => page.Index == index && page.RenderWidth >= needed);
+            var cached = ReferenceEquals(document, pdf)
+                ? pdfPageCache.FirstOrDefault(page => page.Index == index && page.RenderWidth >= needed) : null;
             if (cached != null)
             {
                 pdfPageCache.Remove(cached);
@@ -206,6 +212,7 @@ namespace Dafdefet
             var image = await document.RenderAsync(index, needed);
             if (ReferenceEquals(pdf, document))
             {
+                if (pdfPageCache.Any(page => page.Index == index && page.RenderWidth > needed)) return image;
                 pdfPageCache.RemoveAll(page => page.Index == index);
                 // Keep nearby previews for fast backtracking without retaining oversized zoom buffers.
                 if ((long)image.PixelWidth * image.PixelHeight <= 3000000)
@@ -218,19 +225,30 @@ namespace Dafdefet
             return image;
         }
 
+        private int RequestedPdfWidth(bool spread)
+        {
+            var dimensions = PdfDimensions(spread);
+            var width = pdfFit == "width" ? dimensions.Item1 : Math.Min(dimensions.Item1, dimensions.Item2 * 1.1);
+            return Math.Min(3580, Math.Max(spread ? 530 : 810, (int)(width * pdfZoom * 1.45)));
+        }
+
         private async Task ShowPdfSpread(Book book, int index, int version)
         {
             viewport.UpdateLayout();
             var spread = Prefs.TwoPages && book.Units > 1;
             var start = spread ? Math.Min(index - index % 2, book.Units - 2) : index;
-            var dimensions = PdfDimensions(spread);
-            var width = pdfFit == "width" ? dimensions.Item1 : Math.Min(dimensions.Item1, dimensions.Item2 * 1.1);
-            var requested = Math.Min(3580, Math.Max(spread ? 530 : 810, (int)(width * pdfZoom * 1.45)));
+            if (pdfPages.Length > 0 && pdfSpread == spread && pdfSpreadStart == start)
+            {
+                UpdatePdfDirection();
+                return;
+            }
+            var requested = RequestedPdfWidth(spread);
             var document = pdf;
             var first = await RenderPdfPage(document, start, requested);
             if (version != renderVersion || active != book) return;
             var renders = spread ? new[] { first, await RenderPdfPage(document, start + 1, requested) } : new[] { first };
             if (version != renderVersion || active != book) return;
+            CloseContinuousPdf();
 
             pdfSpread = spread;
             pdfSpreadStart = start;

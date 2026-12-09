@@ -13,8 +13,14 @@ namespace Dafdefet
     sealed partial class MainWindow
     {
         private TextBlock statBookCount, statReadingTime, statReadingStreak;
+        private TextBlock shelfHeading, shelfSubtitle, shelfTitle;
+        private Button resumeButton, allBooksTab, recentBooksTab;
+        private Book resumeBook;
+        private WrapPanel collectionChips;
         private Border emptyShelf;
+        private bool trulyEmptyShelf;
         private ScrollViewer libraryScroll;
+        private readonly Dictionary<Book, Border> shelfCards = new Dictionary<Book, Border>();
         private readonly Dictionary<string, BitmapImage> thumbnails = new Dictionary<string, BitmapImage>();
         private static readonly string[,] coverPalettes =
         {
@@ -25,6 +31,8 @@ namespace Dafdefet
 
         private void ShowLibrary()
         {
+            shelfCards.Clear();
+            emptyShelf = null;
             MakeShell();
             LibraryHeader();
 
@@ -40,20 +48,14 @@ namespace Dafdefet
             import.MinHeight = 43;
             import.Effect = cardShadow;
             actions.Children.Add(import);
-            var latest = library.Data.Books.Where(book => book.LastRead != DateTime.MinValue)
-                .OrderByDescending(book => book.LastRead).FirstOrDefault();
-            if (latest != null)
-            {
-                var resume = WithIcon("המשך קריאה", "book", async () => await OpenBook(latest));
-                resume.ToolTip = "המשך קריאה · " + latest.Title;
-                resume.MinHeight = 43;
-                actions.Children.Add(resume);
-            }
+            resumeButton = WithIcon("המשך קריאה", "book", async () => await OpenBook(resumeBook));
+            resumeButton.MinHeight = 43;
+            actions.Children.Add(resumeButton);
             var title = Stack();
-            var heading = Text(recentlyOnly ? "נקראו לאחרונה" : "ברוכים הבאים לדפדפת", 35, ink, true);
+            var heading = shelfHeading = Text("", 35, ink, true);
             heading.TextWrapping = TextWrapping.Wrap;
             title.Children.Add(heading);
-            var subtitle = Text(latest == null ? "כל הספרים שלך, במקום אחד." : "המשך בדיוק מהמקום שבו הפסקת.", 15, muted);
+            var subtitle = shelfSubtitle = Text("", 15, muted);
             subtitle.TextWrapping = TextWrapping.Wrap;
             subtitle.Margin = new Thickness(0, 5, 0, 0);
             title.Children.Add(subtitle);
@@ -65,15 +67,14 @@ namespace Dafdefet
             var filters = LibraryFilters();
             filters.VerticalAlignment = VerticalAlignment.Center;
             var sectionTitle = Stack();
-            var shelf = Text(collection.Length > 0 ? collection : recentlyOnly ? "ספרים שנפתחו" : "כל הספרים", 25, ink, true);
-            shelf.ToolTip = shelf.Text;
+            var shelf = shelfTitle = Text("", 25, ink, true);
             sectionTitle.Children.Add(shelf);
             shelfCount = Text("", 13, muted);
             shelfCount.Margin = new Thickness(0, 2, 0, 0);
             sectionTitle.Children.Add(shelfCount);
             var section = ShelfRow(sectionTitle, filters, 445);
             page.Children.Add(section);
-            var chips = CollectionChips();
+            var chips = collectionChips = new WrapPanel { Margin = new Thickness(0, 0, 0, 14) };
             page.Children.Add(chips);
 
             cards = new WrapPanel();
@@ -109,7 +110,7 @@ namespace Dafdefet
                 FitBookCards();
             };
             scroll.SizeChanged += delegate { density(); };
-            RenderCards();
+            RefreshShelf();
             density();
         }
 
@@ -154,8 +155,10 @@ namespace Dafdefet
             word.Margin = new Thickness(0, 0, 24, 0);
             brand.Children.Add(word);
             toolbar.Children.Add(brand);
-            toolbar.Children.Add(QuietButton("הספרייה שלי", () => { recentlyOnly = false; ShowLibrary(); }, !recentlyOnly));
-            toolbar.Children.Add(QuietButton("נקראו לאחרונה", () => { recentlyOnly = true; ShowLibrary(); }, recentlyOnly));
+            allBooksTab = QuietButton("הספרייה שלי", () => SelectRecent(false));
+            recentBooksTab = QuietButton("נקראו לאחרונה", () => SelectRecent(true));
+            toolbar.Children.Add(allBooksTab);
+            toolbar.Children.Add(recentBooksTab);
             Put(controls, toolbar, 0);
 
             var utilities = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
@@ -250,15 +253,16 @@ namespace Dafdefet
                 {
                     sort = sorts[index];
                     Prefs.ShelfSort = sort;
-                    Save(false);
+                    ScheduleSave(280);
                     RenderCards();
                 }));
             return filters;
         }
 
-        private WrapPanel CollectionChips()
+        private void RefreshCollectionChips()
         {
-            var chips = new WrapPanel { Margin = new Thickness(0, 0, 0, 14) };
+            var chips = collectionChips;
+            chips.Children.Clear();
             chips.Children.Add(QuietButton("כל האוספים", () => SelectCollection(""), collection.Length == 0, true));
             foreach (var group in library.Data.Collections)
             {
@@ -274,14 +278,40 @@ namespace Dafdefet
             chips.Children.Add(add);
             if (collection.Length > 0)
                 chips.Children.Add(QuietButton("אפשרויות אוסף", CollectionOptions, pill: true));
-            return chips;
+        }
+
+        private void SelectRecent(bool selected)
+        {
+            if (recentlyOnly == selected) return;
+            recentlyOnly = selected;
+            RefreshShelf();
+            libraryScroll.ScrollToTop();
         }
 
         private void SelectCollection(string selected)
         {
             if (collection == selected) return;
             collection = selected;
-            ShowLibrary();
+            RefreshShelf();
+            libraryScroll.ScrollToTop();
+        }
+
+        private void RefreshShelf()
+        {
+            resumeBook = library.Data.Books.Where(book => book.LastRead != DateTime.MinValue)
+                .OrderByDescending(book => book.LastRead).FirstOrDefault();
+            resumeButton.Visibility = resumeBook == null ? Visibility.Collapsed : Visibility.Visible;
+            resumeButton.ToolTip = resumeBook == null ? null : "המשך קריאה · " + resumeBook.Title;
+            shelfHeading.Text = recentlyOnly ? "נקראו לאחרונה" : "ברוכים הבאים לדפדפת";
+            shelfSubtitle.Text = resumeBook == null ? "כל הספרים שלך, במקום אחד." : "המשך בדיוק מהמקום שבו הפסקת.";
+            shelfTitle.Text = collection.Length > 0 ? collection : recentlyOnly ? "ספרים שנפתחו" : "כל הספרים";
+            shelfTitle.ToolTip = shelfTitle.Text;
+            allBooksTab.Background = recentlyOnly ? Brushes.Transparent : soft;
+            allBooksTab.Foreground = recentlyOnly ? muted : accentText;
+            recentBooksTab.Background = recentlyOnly ? soft : Brushes.Transparent;
+            recentBooksTab.Foreground = recentlyOnly ? accentText : muted;
+            RefreshCollectionChips();
+            RenderCards();
         }
 
         private IEnumerable<Book> FilteredBooks()
@@ -295,8 +325,6 @@ namespace Dafdefet
 
         private void RenderCards()
         {
-            cards.Children.Clear();
-            emptyShelf = null;
             RefreshReadingStats();
             var books = FilteredBooks();
             switch (sort)
@@ -309,12 +337,32 @@ namespace Dafdefet
             }
             var visible = books.ToArray();
             shelfCount.Text = visible.Length == 1 ? "ספר אחד" : visible.Length + " ספרים";
-            if (visible.Length == 0)
+            Border[] desired;
+            if (visible.Length > 0)
             {
-                emptyShelf = EmptyShelf(library.Data.Books.Count == 0 && !recentlyOnly);
-                cards.Children.Add(emptyShelf);
+                desired = visible.Select(book =>
+                {
+                    Border card;
+                    if (!shelfCards.TryGetValue(book, out card)) shelfCards[book] = card = Card(book);
+                    return card;
+                }).ToArray();
             }
-            else foreach (var book in visible) cards.Children.Add(Card(book));
+            else
+            {
+                var trulyEmpty = library.Data.Books.Count == 0 && !recentlyOnly;
+                if (emptyShelf == null || trulyEmptyShelf != trulyEmpty) emptyShelf = EmptyShelf(trulyEmpty);
+                trulyEmptyShelf = trulyEmpty;
+                desired = new[] { emptyShelf };
+            }
+            var retained = new HashSet<Border>(desired);
+            for (var i = cards.Children.Count - 1; i >= 0; i--)
+                if (!retained.Contains((Border)cards.Children[i])) cards.Children.RemoveAt(i);
+            for (var i = 0; i < desired.Length; i++)
+            {
+                if (i < cards.Children.Count && ReferenceEquals(cards.Children[i], desired[i])) continue;
+                cards.Children.Remove(desired[i]);
+                cards.Children.Insert(i, desired[i]);
+            }
             FitBookCards();
         }
 
@@ -322,7 +370,7 @@ namespace Dafdefet
         {
             var width = cards.ActualWidth;
             if (width < 1) return;
-            if (emptyShelf != null)
+            if (emptyShelf != null && emptyShelf.Parent == cards)
             {
                 emptyShelf.Width = Math.Floor(width);
                 return;

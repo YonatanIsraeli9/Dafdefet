@@ -195,6 +195,7 @@ namespace Dafdefet
                 var image = EpubFlow.Image(File.ReadAllBytes(picker.FileName), ThumbnailWidth);
                 if (image == null) throw new IOException("לא ניתן לפתוח את התמונה שנבחרה.");
                 StoreCover(book, image);
+                shelfCards.Remove(book);
                 RenderCards();
                 Notify(Prefs.SimpleCovers ? "הכריכה עודכנה ותופיע במצב ״כריכה מקורית״." : "הכריכה עודכנה.");
             }
