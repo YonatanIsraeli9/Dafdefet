@@ -203,10 +203,11 @@ namespace Dafdefet
                     var source = EpubBook.Attribute(asset, name == "img" ? "src" : "href");
                     var alt = EpubBook.Attribute(asset, "alt");
                     var decodeWidth = prefs.TwoPages ? Math.Max(730, prefs.PageWidth) : prefs.PageWidth * 2;
-                    var image = Image(book.ReadImage(EpubBook.Resolve(file, source)), Math.Min(1800, decodeWidth));
+                    var image = Image(book.ReadImage(EpubBook.Resolve(file, source)), Math.Min(1800, decodeWidth), downscaleOnly: true);
                     if (image != null)
                     {
-                        var control = new Image { Source = image, Stretch = Stretch.Uniform, FlowDirection = FlowDirection.LeftToRight,
+                        var control = new Image { Source = image, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
+                            FlowDirection = FlowDirection.LeftToRight,
                             MaxWidth = Math.Max(120, prefs.PageWidth - 115), MaxHeight = 620, ToolTip = alt };
                         illustrations.Add(control);
                         System.Windows.Automation.AutomationProperties.SetName(control, alt);
@@ -270,11 +271,20 @@ namespace Dafdefet
             }
         }
 
-        public static BitmapImage Image(byte[] bytes, int width)
+        public static BitmapImage Image(byte[] bytes, int width, bool downscaleOnly = false)
         {
             if (bytes == null) return null;
             try
             {
+                // DecodePixelWidth also enlarges smaller sources. Keep inline icons at their native size.
+                if (downscaleOnly)
+                {
+                    using (var metadata = new MemoryStream(bytes, false))
+                    {
+                        var frame = BitmapFrame.Create(metadata, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                        if (frame.PixelWidth <= width) width = 0;
+                    }
+                }
                 using (var stream = new MemoryStream(bytes))
                 {
                     var image = new BitmapImage();

@@ -42,6 +42,7 @@ namespace Dafdefet
             try { Directory.Delete(output, true); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+            Program.FinishShutdown((uint)code);
             return code;
         }
 
@@ -71,6 +72,17 @@ namespace Dafdefet
                 var flow = new EpubFlow(epub, 1, body, library.Data.Preferences, Brushes.Black, Brushes.Teal, _ => { });
                 var text = new TextRange(flow.Document.ContentStart, flow.Document.ContentEnd).Text;
                 Require(text.Contains("הטקסט השני") && flow.Anchors.ContainsKey("section"), "EPUB reading layout");
+                var illustrated = new EpubFlow(epub, 7, epub.ReadChapter(7), library.Data.Preferences,
+                    Brushes.Black, Brushes.Teal, _ => { });
+                var inline = (InlineUIContainer)illustrated.Anchors["marker"];
+                var marker = (Image)inline.Child;
+                var raster = (BitmapSource)marker.Source;
+                Require(raster.PixelWidth == 23 && raster.PixelHeight == 16, "EPUB inline PNG decodes at its native size");
+                illustrated.FitPageIllustrations(650, 600);
+                marker.Measure(new Size(650, 600));
+                Require(marker.DesiredSize.Width <= 23.1 && marker.DesiredSize.Height <= 16.1, "Reader layout keeps the marker small");
+                Require(EpubFlow.Image(epub.ReadImage("OPS/cover.png"), 48, downscaleOnly: true).PixelWidth == 48,
+                    "Large EPUB bitmaps are still downsampled to the decode limit");
             }
 
             var pdfBook = library.Import(pdfPath);
@@ -260,9 +272,11 @@ namespace Dafdefet
 
             // Scroll normally from the second chapter into the next one, then into a chapter loaded on demand.
             var pages = (StackPanel)view.Content;
-            for (var i = 0; i < 40 && pages.Children.OfType<FlowDocumentScrollViewer>().Count() < 3; i++)
+            for (var i = 0; i < 40 && view.FindChapter(2) == null; i++)
                 await Task.Delay(20);
-            var oldHeight = pages.Children.OfType<FlowDocumentScrollViewer>().Last().TranslatePoint(new Point(), pages).Y;
+            var nextChapter = view.FindChapter(2);
+            Require(nextChapter != null, "Preload the next EPUB chapter");
+            var oldHeight = nextChapter.Viewer.TranslatePoint(new Point(), pages).Y;
             view.ScrollToVerticalOffset(oldHeight + 45);
             await Ready(reader);
             Require(saved.Position == 2 && view.VisibleChapter().Index == 2 && ReferenceEquals(scroller.GetValue(reader), view),
@@ -270,13 +284,14 @@ namespace Dafdefet
             view.ScrollToEnd();
             await Ready(reader);
             view.ScrollBy(60);
-            for (var i = 0; i < 20 && pages.Children.OfType<FlowDocumentScrollViewer>().Count() < 4; i++)
+            for (var i = 0; i < 60 && view.FindChapter(3) == null; i++)
             {
                 await Task.Delay(45);
                 await Ready(reader);
             }
-            Require(pages.Children.OfType<FlowDocumentScrollViewer>().Count() >= 4, "Load another chapter while scrolling");
-            var appendedTop = pages.Children.OfType<FlowDocumentScrollViewer>().Last().TranslatePoint(new Point(), pages).Y;
+            var appended = view.FindChapter(3);
+            Require(appended != null, "Load another chapter while scrolling");
+            var appendedTop = appended.Viewer.TranslatePoint(new Point(), pages).Y;
             view.ScrollToVerticalOffset(appendedTop + 75);
             await Ready(reader);
             Require(saved.Position == 3 && saved.FullChapterOffset && saved.Offset > 0, "Track reading location in appended chapter");
@@ -292,6 +307,12 @@ namespace Dafdefet
             Require(view.VisibleChapter().Index == 3 && Math.Abs(view.ChapterOffset(view.VisibleChapter()) - savedOffset) < .04,
                 "Restore the continuous reading location after reopening");
             await VerifyAppearance(reader, saved, "EPUB continuous");
+            var navigate = typeof(MainWindow).GetMethod("Navigate", flags);
+            await (Task)navigate.Invoke(reader, new object[] { 6, .97, 0.0, null, null, true });
+            view = (ContinuousEpubView)scroller.GetValue(reader);
+            var nearEnd = view.VisibleChapter();
+            Require(nearEnd.Index == 6 && Math.Abs(view.ChapterOffset(nearEnd) - .97) < .005,
+                "Restore the end of an EPUB chapter before its neighbor is loaded");
             exit.Invoke(reader, null);
             await VerifyEpubSpread(reader, saved, open, exit, flags);
             library.Data.Preferences.BlueLightLevel = 0;
@@ -863,14 +884,11 @@ namespace Dafdefet
                     pixels[i + 2] = (byte)(left ? 195 : 25);
                     pixels[i + 3] = 255;
                 }
-                var cover = new PngBitmapEncoder();
-                cover.Frames.Add(BitmapFrame.Create(BitmapSource.Create(96, 144, 96, 96, PixelFormats.Bgra32, null, pixels, 96 * 4)));
-                using (var buffer = new MemoryStream())
-                {
-                    cover.Save(buffer);
-                    buffer.Position = 0;
-                    using (var destination = zip.CreateEntry("OPS/cover.png").Open()) buffer.CopyTo(destination);
-                }
+                AddPng(zip, "OPS/cover.png", 96, 144, pixels);
+                var marker = new byte[23 * 16 * 4];
+                for (var y = 0; y < 16; y++)
+                    for (var x = 2 * Math.Abs(y - 7); x < 23; x++) marker[(y * 23 + x) * 4 + 3] = 255;
+                AddPng(zip, "OPS/marker.png", 23, 16, marker);
                 Add(zip, "OPS/nav.xhtml", @"<html xmlns='http://www.w3.org/1999/xhtml' xmlns:epub='http://www.idpf.org/2007/ops'><body>
                     <nav epub:type='toc'><ol><li><a href='chapters/a.xhtml'>פתיחה</a></li>
                     <li><a href='chapters/b.xhtml#section'>פרק שני</a></li></ol></nav></body></html>");
@@ -879,7 +897,8 @@ namespace Dafdefet
                     TestParagraphs() + "</body></html>");
                 for (var i = 2; i < 8; i++)
                     Add(zip, "OPS/chapters/" + i + ".xhtml", "<html xmlns='http://www.w3.org/1999/xhtml'><body><h1>פרק " +
-                        (i + 1) + "</h1>" + TestParagraphs() + "</body></html>");
+                        (i + 1) + "</h1>" + TestParagraphs() +
+                        (i == 7 ? "<p><img id='marker' src='../marker.png' alt='סמן'/></p>" : "") + "</body></html>");
             }
         }
 
@@ -892,6 +911,18 @@ namespace Dafdefet
         private static void Add(ZipArchive zip, string path, string text)
         {
             using (var writer = new StreamWriter(zip.CreateEntry(path).Open(), new UTF8Encoding(false))) writer.Write(text);
+        }
+
+        private static void AddPng(ZipArchive zip, string path, int width, int height, byte[] pixels)
+        {
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4)));
+            using (var buffer = new MemoryStream())
+            {
+                encoder.Save(buffer);
+                buffer.Position = 0;
+                using (var destination = zip.CreateEntry(path).Open()) buffer.CopyTo(destination);
+            }
         }
 
         private static void CreatePdf(string path)

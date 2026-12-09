@@ -46,12 +46,12 @@ namespace Dafdefet
             FinishShutdown();
         }
 
-        internal static void FinishShutdown()
+        internal static void FinishShutdown(uint exitCode = 0)
         {
             if (!PdfBook.UsedWindowsPdf) return;
             // The Windows PDF runtime can stall process teardown after WPF has exited.
             // Reader state is already saved and the window and library mutex are closed.
-            TerminateProcess(new IntPtr(-1), 0); // Windows pseudo-handle for the current process.
+            TerminateProcess(new IntPtr(-1), exitCode); // Windows pseudo-handle for the current process.
         }
     }
 

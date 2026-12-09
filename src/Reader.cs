@@ -447,7 +447,9 @@ namespace Dafdefet
             var viewer = currentEpubChapter.Viewer;
             // Hit-test the visible lines before querying text geometry. Looking across the whole document
             // can make WPF format large ranges that are outside the viewport.
-            for (var y = Math.Max(0, top); y < Math.Min(top + 80, viewer.ActualHeight); y += 5)
+            // Prefer a line inside the viewport over a partially clipped line right at its edge.
+            for (var y = Math.Max(0, Math.Min(top + 24, viewer.ActualHeight - 1));
+                y < Math.Min(top + 100, viewer.ActualHeight); y += 5)
                 for (var column = 1; column < 12; column++)
                 {
                     var element = viewer.InputHitTest(new Point(viewer.ActualWidth * column / 12, y)) as TextElement;
