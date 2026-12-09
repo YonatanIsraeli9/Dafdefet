@@ -33,12 +33,14 @@ namespace Dafdefet
         private EpubFlow flow;
         private ContinuousEpubView continuousView;
         private ContinuousPdfView continuousPdfView;
-        private EpubChapterView currentContinuousChapter;
+        private EpubChapterView currentEpubChapter;
         private string panelMode = "";
         private bool focusMode, restoring;
         private WindowState previousState;
         private int renderVersion, readerOperation;
         private double pdfZoom = 1;
+        private bool improvingPdfResolution;
+        private int pdfResolutionVersion;
         private string pdfFit = "page";
         private CancellationTokenSource searchCancellation;
 
@@ -94,7 +96,7 @@ namespace Dafdefet
                 Notify("פתיחת הספר נכשלה. " + ex.Message);
                 MessageBox.Show(this, ex.Message, "פתיחת ספר", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
-            finally { if (operation == readerOperation) readerBusy = false; }
+            finally { FinishReaderOperation(operation); }
         }
 
         private void MakeReader()
@@ -185,28 +187,43 @@ namespace Dafdefet
                 await Navigate(target, epubSpread != null && direction < 0 ? 1 : 0);
         }
 
-        private async Task Navigate(int index, double offset = 0, double horizontal = 0,
+        private Task Navigate(int index, double offset = 0, double horizontal = 0,
             string anchor = null, string query = null, bool fullChapter = false)
+        {
+            return RunNavigation(index, offset, horizontal, anchor, query, fullChapter,
+                reuseChapter: string.IsNullOrEmpty(query) && (flow == null || !flow.IsHighlighted));
+        }
+
+        private async Task RunNavigation(int index, double offset, double horizontal,
+            string anchor = null, string query = null, bool fullChapter = false, bool reuseChapter = false,
+            EpubReadingAnchor readingAnchor = null)
         {
             if (active == null || readerBusy) return;
             var operation = ++readerOperation;
             readerBusy = true;
-            try { await ShowUnit(index, offset, horizontal, anchor, query, fullChapter); }
+            try { await ShowUnit(index, offset, horizontal, anchor, query, fullChapter, reuseChapter, readingAnchor); }
             catch (Exception ex)
             {
                 if (operation == readerOperation) Notify("טעינת המיקום נכשלה. " + ex.Message);
             }
-            finally { if (operation == readerOperation) readerBusy = false; }
+            finally { FinishReaderOperation(operation); }
+        }
+
+        private void FinishReaderOperation(int operation)
+        {
+            if (operation != readerOperation) return;
+            readerBusy = false;
+            QueueReaderSettings();
+            QueueMeterNavigation();
         }
 
         private async Task ShowUnit(int index, double offset, double horizontal,
-            string anchor = null, string query = null, bool fullChapter = false)
+            string anchor = null, string query = null, bool fullChapter = false, bool reuseChapter = false,
+            EpubReadingAnchor readingAnchor = null)
         {
             if (index < 0 || index >= active.Units) return;
             var book = active;
             var version = ++renderVersion;
-            CloseContinuousView();
-            CloseEpubSpread();
             restoring = true;
             try
             {
@@ -217,41 +234,25 @@ namespace Dafdefet
                     {
                         var chapter = await LoadEpubFlow(currentEpub, index, false);
                         if (version != renderVersion || active != book) return;
+                        CloseContinuousView();
+                        CloseEpubSpread();
                         FitReaderPanel();
                         ShowEpubSpread(chapter);
                     }
-                    else if (Prefs.ContinuousEpub)
-                    {
-                        var view = new ContinuousEpubView(book.Units,
-                            (chapterIndex, optional) => LoadEpubChapter(currentEpub, chapterIndex, true, optional),
-                            error => Notify("טעינת פרק נכשלה. " + error));
-                        continuousView = view;
-                        FitReaderPanel();
-                        viewport.Content = view;
-                        readingScroll = view;
-                        view.ScrollChanged += ScrollMoved;
-                        var chapter = await view.PrepareAsync(index);
-                        if (chapter == null || version != renderVersion || active != book) return;
-                        SetContinuousChapter(chapter);
-                    }
                     else
                     {
-                        var chapter = await LoadEpubChapter(currentEpub, index, false, false);
-                        if (version != renderVersion || active != book) return;
-                        var viewer = chapter.Viewer;
-                        FitReaderPanel();
-                        viewport.Content = viewer;
-                        textViewer = viewer;
-                        flow = chapter.Flow;
-                        readingScroll = null;
-                        await Dispatcher.InvokeAsync(() =>
+                        var continuous = Prefs.ContinuousEpub;
+                        var existing = reuseChapter && continuousView != null ? continuousView.FindChapter(index) :
+                            reuseChapter && currentEpubChapter != null && currentEpubChapter.Index == index ? currentEpubChapter : null;
+                        if (existing != null && !existing.Flow.IsHighlighted && continuous == (continuousView != null))
+                            SetEpubChapter(existing);
+                        else
                         {
-                            if (version != renderVersion) return;
-                            viewer.ApplyTemplate();
-                            viewer.UpdateLayout();
-                            readingScroll = Descendant<ScrollViewer>(viewer);
-                            if (readingScroll != null) readingScroll.ScrollChanged += ScrollMoved;
-                        }, DispatcherPriority.Loaded);
+                            if (existing != null && existing.Flow.IsHighlighted) existing = null;
+                            var chapter = existing ?? await LoadEpubChapter(currentEpub, index, continuous, false);
+                            if (version != renderVersion || active != book) return;
+                            ShowEpubChapter(chapter, continuous, existing != null);
+                        }
                     }
                 }
                 else if (Prefs.ContinuousPdf && !Prefs.TwoPages)
@@ -261,11 +262,16 @@ namespace Dafdefet
                     if (version != renderVersion || active != book) return;
                     if (continuousPdfView == null || viewport.Content != continuousPdfView)
                     {
+                        var currentPage = index - pdfSpreadStart;
+                        var preview = currentPage >= 0 && currentPage < pdfPages.Length
+                            ? (BitmapImage)pdfPages[currentPage].Source : await RenderPdfPage(document, index, 768);
+                        if (version != renderVersion || active != book) return;
                         CloseContinuousPdf();
                         var view = new ContinuousPdfView(ratios,
                             (page, width) => RenderPdfPage(document, page, width),
                             error => Notify("טעינת עמוד נכשלה. " + error), cardShadow) { Background = paper };
                         continuousPdfView = view;
+                        view.ShowPreview(index, preview);
                         pdfSpread = false;
                         pdfPages = new Image[0];
                         readingScroll = view;
@@ -275,7 +281,6 @@ namespace Dafdefet
                 }
                 else
                 {
-                    CloseContinuousPdf();
                     await ShowPdfSpread(book, index, version);
                 }
                 if (version != renderVersion || active != book) return;
@@ -284,47 +289,131 @@ namespace Dafdefet
                 book.Offset = offset;
                 book.Horizontal = horizontal;
                 book.FullChapterOffset = fullChapter;
-                await Dispatcher.InvokeAsync(() => RestoreOffset(version, offset, horizontal, anchor, query, fullChapter),
-                    DispatcherPriority.Loaded);
+                if (!RestoreEpubAnchor(readingAnchor))
+                    RestoreOffset(version, offset, horizontal, anchor, query, fullChapter);
+                if (readingScroll != null) readingScroll.UpdateLayout();
                 if (version != renderVersion || active != book) return;
+                restoring = false;
                 if (continuousView != null) continuousView.BeginScrolling();
+                if (readingAnchor != null) CapturePosition();
                 UpdateLocation();
                 StartReadingTime();
                 Notify("");
-                saveTimer.Stop();
-                saveTimer.Start();
+                ScheduleSave();
             }
             finally { if (version == renderVersion) restoring = false; }
         }
 
-        private async Task<EpubChapterView> LoadEpubChapter(EpubBook document, int index, bool continuous, bool optional)
+        private void ShowEpubChapter(EpubChapterView chapter, bool continuous, bool reparent)
         {
-            var rendered = await LoadEpubFlow(document, index, optional);
+            if (readingScroll != null) readingScroll.ScrollChanged -= ScrollMoved;
+            if (reparent)
+            {
+                if (continuousView != null) continuousView.Detach(chapter);
+                else viewport.Content = null;
+                ConfigureEpubChapter(chapter, continuous);
+            }
+            CloseContinuousView();
+            CloseEpubSpread();
+            FitReaderPanel();
+            SetEpubChapter(chapter);
+            if (continuous)
+            {
+                var document = epub;
+                ContinuousEpubView view = null;
+                view = new ContinuousEpubView(active.Units, chapter,
+                    (index, optional) => LoadEpubChapter(document, index, true, optional, () => continuousView == view),
+                    error => Notify("טעינת פרק נכשלה. " + error));
+                continuousView = view;
+                viewport.Content = readingScroll = view;
+            }
+            else
+            {
+                viewport.Content = chapter.Viewer;
+                chapter.Viewer.ApplyTemplate();
+                readingScroll = Descendant<ScrollViewer>(chapter.Viewer);
+            }
+            if (readingScroll != null) readingScroll.ScrollChanged += ScrollMoved;
+        }
+
+        private async Task<EpubChapterView> LoadEpubChapter(EpubBook document, int index, bool continuous, bool optional,
+            Func<bool> stillNeeded = null)
+        {
+            var rendered = await LoadEpubFlow(document, index, optional, stillNeeded);
+            if (rendered == null) return null;
             var viewer = new FlowDocumentScrollViewer
             {
                 Document = rendered.Document, IsToolBarVisible = false, IsSelectionEnabled = true,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                VerticalScrollBarVisibility = continuous ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto,
                 Background = paper, Foreground = pageInk, FlowDirection = FlowDirection.LeftToRight, Focusable = true
             };
-            if (continuous)
-            {
-                // The outer scroll viewer spans the reader. Keep each chapter at its reading width.
-                viewer.MaxWidth = Prefs.PageWidth;
-                viewer.HorizontalAlignment = HorizontalAlignment.Center;
-            }
+            var chapter = new EpubChapterView(index, rendered, viewer);
+            ConfigureEpubChapter(chapter, continuous);
             viewer.SizeChanged += delegate(object sender, SizeChangedEventArgs size)
             {
-                if (!size.WidthChanged) return;
-                var inner = continuous && size.NewSize.Width >= viewer.MaxWidth - 1 ? 35 :
-                    Math.Min(35, Math.Max(16, size.NewSize.Width * .044));
-                var gutter = inner + Math.Max(0, (size.NewSize.Width - Prefs.PageWidth) / 2);
-                rendered.Document.PagePadding = new Thickness(gutter, 19, gutter, 29);
+                if (size.WidthChanged) FitEpubChapter(chapter, size.NewSize.Width);
             };
-            return new EpubChapterView(index, rendered, viewer);
+            return chapter;
         }
 
-        private async Task<EpubFlow> LoadEpubFlow(EpubBook document, int index, bool optional)
+        private void ConfigureEpubChapter(EpubChapterView chapter, bool continuous)
+        {
+            var viewer = chapter.Viewer;
+            var changingMode = viewer.VerticalScrollBarVisibility != (continuous ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
+            viewer.VerticalScrollBarVisibility = continuous ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+            viewer.MaxWidth = continuous ? Prefs.PageWidth : double.PositiveInfinity;
+            viewer.HorizontalAlignment = continuous ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
+            var width = !changingMode && viewer.ActualWidth > 0 ? viewer.ActualWidth : viewport.ActualWidth;
+            if (width > 0) FitEpubChapter(chapter, Math.Min(width, viewer.MaxWidth));
+        }
+
+        private void FitEpubChapter(EpubChapterView chapter, double width)
+        {
+            var viewer = chapter.Viewer;
+            var inside = viewer.VerticalScrollBarVisibility == ScrollBarVisibility.Disabled && width >= viewer.MaxWidth - 1
+                ? 35 : Math.Min(35, Math.Max(16, width * .044));
+            var gutter = inside + Math.Max(0, (width - Prefs.PageWidth) / 2);
+            chapter.Flow.Document.PagePadding = new Thickness(gutter, 19, gutter, 29);
+        }
+
+        private bool ReflowEpub(ReaderChange changes)
+        {
+            if (flow == null) return false;
+            var chapters = continuousView != null ? continuousView.Chapters.ToArray() :
+                currentEpubChapter != null ? new[] { currentEpubChapter } : new EpubChapterView[0];
+            if ((changes & ReaderChange.Width) != 0 &&
+                (flow.HasIllustrations || chapters.Any(chapter => chapter.Flow.HasIllustrations)))
+                return false;
+            CapturePosition();
+            var readingAnchor = CaptureEpubAnchor();
+            var chapterOffset = active.Offset;
+            var horizontal = active.Horizontal;
+            var fullChapter = active.FullChapterOffset;
+            restoring = true;
+            try
+            {
+                if (epubSpread != null)
+                {
+                    flow.ApplyTypography();
+                    flow.FitPageIllustrations(viewport.ActualWidth / 2 - 54, viewport.ActualHeight - 63);
+                }
+                else foreach (var chapter in chapters)
+                {
+                    chapter.Flow.ApplyTypography();
+                    ConfigureEpubChapter(chapter, continuousView != null);
+                }
+                FitReaderPanel();
+                if (!RestoreEpubAnchor(readingAnchor))
+                    RestoreOffset(renderVersion, chapterOffset, horizontal, null, null, fullChapter);
+                if (readingScroll != null) readingScroll.UpdateLayout();
+            }
+            finally { restoring = false; }
+            CapturePosition();
+            UpdateLocation();
+            return true;
+        }
+
+        private async Task<EpubFlow> LoadEpubFlow(EpubBook document, int index, bool optional, Func<bool> stillNeeded = null)
         {
             System.Xml.Linq.XElement contents;
             try { contents = await Task.Run(() => document.ReadChapter(index)); }
@@ -334,14 +423,87 @@ namespace Dafdefet
                 contents = new System.Xml.Linq.XElement("body", new System.Xml.Linq.XElement("h2", document.Chapters[index].Title),
                     new System.Xml.Linq.XElement("p", "לא ניתן להציג את הפרק הזה."));
             }
-            return new EpubFlow(document, index, contents, Prefs, pageInk, accentText, href => Follow(index, href));
+            return stillNeeded != null && !stillNeeded() ? null :
+                new EpubFlow(document, index, contents, Prefs, pageInk, accentText, href => Follow(index, href));
+        }
+
+        private sealed class EpubReadingAnchor
+        {
+            public int Symbol;
+            public double Delta;
+        }
+
+        private EpubReadingAnchor CaptureEpubAnchor()
+        {
+            if (epubSpread != null)
+            {
+                var pointer = SpreadPosition();
+                return pointer == null ? null :
+                    new EpubReadingAnchor { Symbol = flow.Document.ContentStart.GetOffsetToPosition(pointer) };
+            }
+            if (currentEpubChapter == null || readingScroll == null) return null;
+            var top = continuousView == null ? 0 : continuousView.ChapterScroll(currentEpubChapter);
+            var start = flow.Document.ContentStart;
+            var viewer = currentEpubChapter.Viewer;
+            // Hit-test the visible lines before querying text geometry. Looking across the whole document
+            // can make WPF format large ranges that are outside the viewport.
+            for (var y = Math.Max(0, top); y < Math.Min(top + 80, viewer.ActualHeight); y += 5)
+                for (var column = 1; column < 12; column++)
+                {
+                    var element = viewer.InputHitTest(new Point(viewer.ActualWidth * column / 12, y)) as TextElement;
+                    if (element == null || !(element is Inline || element is Paragraph)) continue;
+                    var line = FindEpubLine(element, y);
+                    if (line == null) continue;
+                    var rect = line.GetCharacterRect(LogicalDirection.Forward);
+                    if (!rect.IsEmpty)
+                        return new EpubReadingAnchor { Symbol = start.GetOffsetToPosition(line), Delta = top - rect.Top };
+                }
+            return null;
+        }
+
+        private static TextPointer FindEpubLine(TextElement element, double target)
+        {
+            var start = element.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
+            var first = 0;
+            var last = Math.Max(0, start.GetOffsetToPosition(element.ContentEnd));
+            while (first < last)
+            {
+                var middle = first + (last - first + 1) / 2;
+                var position = start.GetPositionAtOffset(middle, LogicalDirection.Forward);
+                var bounds = position.GetCharacterRect(LogicalDirection.Forward);
+                if (bounds.IsEmpty) return null;
+                if (bounds.Top <= target) first = middle;
+                else last = middle - 1;
+            }
+            return start.GetPositionAtOffset(first, LogicalDirection.Forward).GetLineStartPosition(0);
+        }
+
+        private bool RestoreEpubAnchor(EpubReadingAnchor anchor)
+        {
+            if (anchor == null || flow == null) return false;
+            var pointer = flow.Document.ContentStart.GetPositionAtOffset(anchor.Symbol, LogicalDirection.Forward);
+            if (pointer == null) return false;
+            if (epubSpread != null)
+            {
+                epubSpread.ApplyTemplate();
+                epubSpread.UpdateLayout();
+                GoToSpreadText(pointer);
+                return true;
+            }
+            if (readingScroll == null) return false;
+            readingScroll.UpdateLayout();
+            var rect = pointer.GetCharacterRect(LogicalDirection.Forward);
+            if (rect.IsEmpty) return false;
+            if (continuousView != null) continuousView.ScrollWithinChapter(currentEpubChapter, rect.Top + anchor.Delta);
+            else readingScroll.ScrollToVerticalOffset(readingScroll.VerticalOffset + rect.Top + anchor.Delta);
+            return true;
         }
 
         private void CloseContinuousView()
         {
             if (continuousView != null) continuousView.Close();
             continuousView = null;
-            currentContinuousChapter = null;
+            currentEpubChapter = null;
         }
 
         private void CloseContinuousPdf()
@@ -351,9 +513,9 @@ namespace Dafdefet
             continuousPdfView = null;
         }
 
-        private void SetContinuousChapter(EpubChapterView chapter)
+        private void SetEpubChapter(EpubChapterView chapter)
         {
-            currentContinuousChapter = chapter;
+            currentEpubChapter = chapter;
             flow = chapter.Flow;
             textViewer = chapter.Viewer;
         }
@@ -364,8 +526,7 @@ namespace Dafdefet
             if (epubSpread != null) GoToSpreadOffset(offset);
             else if (continuousView != null)
             {
-                readingScroll.UpdateLayout();
-                continuousView.ScrollToChapter(currentContinuousChapter, offset, fullChapter);
+                continuousView.ScrollToChapter(currentEpubChapter, offset, fullChapter);
             }
             else if (continuousPdfView != null)
             {
@@ -398,7 +559,8 @@ namespace Dafdefet
                 else
                 {
                     var size = Math.Max(12, Math.Min(40, Prefs.TextSize + (e.Delta > 0 ? 2 : -2)));
-                    if (size != Prefs.TextSize) ApplyVisualPreference(() => Prefs.TextSize = size, layout: true);
+                    if (size != Prefs.TextSize)
+                        ApplyVisualPreference(() => Prefs.TextSize = size, readerChange: ReaderChange.Typography);
                 }
                 e.Handled = true;
             }
@@ -419,8 +581,7 @@ namespace Dafdefet
                 continuousPdfView != null && continuousPdfView.Adjusting ||
                 (e.VerticalChange == 0 && e.HorizontalChange == 0)) return;
             CapturePosition();
-            saveTimer.Stop();
-            saveTimer.Start();
+            ScheduleSave();
         }
 
         private void CapturePosition()
@@ -433,7 +594,7 @@ namespace Dafdefet
                 if (continuousView.Adjusting) return;
                 var chapter = continuousView.VisibleChapter();
                 if (chapter == null) return;
-                SetContinuousChapter(chapter);
+                SetEpubChapter(chapter);
                 active.Offset = continuousView.ChapterOffset(chapter);
                 active.FullChapterOffset = true;
                 if (active.Position != chapter.Index)
@@ -504,7 +665,7 @@ namespace Dafdefet
         private void ExitReader()
         {
             CloseSettings();
-            if (readerSettingsTimer != null) readerSettingsTimer.Stop();
+            CancelReaderSettings();
             StopReadingTime();
             CapturePosition();
             saveTimer.Stop();
@@ -525,9 +686,8 @@ namespace Dafdefet
             readerOperation++;
             renderVersion++;
             readerBusy = false;
-            if (meterTimer != null) meterTimer.Stop();
+            CancelMeterNavigation();
             readerMeter = null;
-            pendingMeterTarget = null;
             if (searchCancellation != null) searchCancellation.Cancel();
             if (epub != null) epub.Dispose();
             active = null;
@@ -599,11 +759,13 @@ namespace Dafdefet
         private void ZoomPdf(double multiplier)
         {
             if (readerBusy || pdf == null) return;
-            pdfZoom = Math.Max(.45, Math.Min(4, pdfZoom * multiplier));
+            var zoom = Math.Max(.45, Math.Min(4, pdfZoom * multiplier));
+            if (zoom == pdfZoom) return;
+            pdfZoom = zoom;
             RepaintPdf();
         }
 
-        private async void RepaintPdf()
+        private void RepaintPdf()
         {
             if (pdf == null || readerBusy) return;
             if (continuousPdfView != null)
@@ -613,9 +775,52 @@ namespace Dafdefet
             }
             if (pdfPages.Length == 0) return;
             CapturePosition();
-            UpdatePdfImageSize();
-            if (pdfPages.Any(page => page.Width > ((BitmapSource)page.Source).PixelWidth * .9))
-                await Navigate(active.Position, active.Offset, active.Horizontal);
+            restoring = true;
+            try
+            {
+                UpdatePdfImageSize();
+                RestoreOffset(renderVersion, active.Offset, active.Horizontal, null, null, active.FullChapterOffset);
+                readingScroll.UpdateLayout();
+            }
+            finally { restoring = false; }
+            CapturePosition();
+            ScheduleSave();
+            pdfResolutionVersion++;
+            UpgradePdfResolution();
+        }
+
+        private async void UpgradePdfResolution()
+        {
+            if (improvingPdfResolution) return;
+            improvingPdfResolution = true;
+            try
+            {
+                int revision;
+                do
+                {
+                    revision = pdfResolutionVersion;
+                    var pages = pdfPages;
+                    var document = pdf;
+                    var first = pdfSpreadStart;
+                    var requested = RequestedPdfWidth(pdfSpread);
+                    for (var i = 0; i < pages.Length; i++)
+                    {
+                        var image = (BitmapSource)pages[i].Source;
+                        var maxWidth = 4600 * Math.Min(1, image.PixelWidth / (double)image.PixelHeight);
+                        if (pages[i].Width <= image.PixelWidth * .9 || image.PixelWidth >= Math.Min(requested, (int)maxWidth))
+                            continue;
+                        var improved = await RenderPdfPage(document, first + i, requested);
+                        if (revision != pdfResolutionVersion || !ReferenceEquals(pages, pdfPages)) break;
+                        if (improved.PixelWidth > image.PixelWidth) pages[i].Source = improved;
+                    }
+                }
+                while (revision != pdfResolutionVersion && pdf != null);
+            }
+            catch (Exception ex)
+            {
+                if (pdf != null) Notify("רינדור העמוד נכשל. " + ex.Message);
+            }
+            finally { improvingPdfResolution = false; }
         }
 
         private static T Descendant<T>(DependencyObject source) where T : DependencyObject
@@ -636,7 +841,7 @@ namespace Dafdefet
             var rectangle = pointer.GetCharacterRect(LogicalDirection.Forward);
             if (rectangle.IsEmpty) return;
             if (continuousView != null)
-                continuousView.ScrollWithinChapter(currentContinuousChapter, Math.Max(0, rectangle.Top - 28));
+                continuousView.ScrollWithinChapter(currentEpubChapter, Math.Max(0, rectangle.Top - 28));
             else
                 readingScroll.ScrollToVerticalOffset(Math.Max(0, readingScroll.VerticalOffset + rectangle.Top - 28));
         }
@@ -651,6 +856,7 @@ namespace Dafdefet
             if (left == null || right == null) return;
             new TextRange(left, right).ApplyPropertyValue(TextElement.BackgroundProperty, Color("#FFE496"));
             new TextRange(left, right).ApplyPropertyValue(TextElement.ForegroundProperty, Color("#262C28"));
+            flow.IsHighlighted = true;
             BringToText(left);
         }
 

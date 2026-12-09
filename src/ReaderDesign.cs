@@ -2,7 +2,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Input;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -11,8 +11,8 @@ namespace Dafdefet
     sealed partial class MainWindow
     {
         private Slider readerMeter;
-        private DispatcherTimer meterTimer;
-        private bool updatingMeter;
+        private DispatcherOperation meterOperation;
+        private bool updatingMeter, draggingMeter;
         private int? pendingMeterTarget;
         private TextBlock readerSubtitle;
 
@@ -79,8 +79,7 @@ namespace Dafdefet
 
         private Slider CreateReaderMeter()
         {
-            if (meterTimer != null) meterTimer.Stop();
-            pendingMeterTarget = null;
+            CancelMeterNavigation();
             var book = active;
             var meter = StyleMeter(new Slider
             {
@@ -93,25 +92,40 @@ namespace Dafdefet
                 Prefs.Direction == "rtl" || Prefs.Direction == "auto" && epub.IsRtl;
             AutomationProperties.SetName(meter, "מעבר למיקום בספר");
 
-            var delay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
-            delay.Tick += async delegate
+            meter.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler(delegate { draggingMeter = true; }));
+            meter.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler(delegate
             {
-                if (!ReferenceEquals(active, book) || !ReferenceEquals(readerMeter, meter)) { delay.Stop(); return; }
-                if (Mouse.LeftButton == MouseButtonState.Pressed || readerBusy) return;
-                delay.Stop();
-                var target = pendingMeterTarget;
-                pendingMeterTarget = null;
-                if (target.HasValue && target.Value != book.Position) await Navigate(target.Value);
-            };
+                draggingMeter = false;
+                QueueMeterNavigation();
+            }));
             meter.ValueChanged += delegate
             {
                 if (updatingMeter) return;
                 pendingMeterTarget = (int)Math.Round(meter.Value);
-                delay.Stop();
-                delay.Start();
+                QueueMeterNavigation();
             };
-            meterTimer = delay;
             return meter;
+        }
+
+        private void QueueMeterNavigation()
+        {
+            if (active == null || readerBusy || draggingMeter || !pendingMeterTarget.HasValue || meterOperation != null) return;
+            meterOperation = Dispatcher.BeginInvoke(new Action(async delegate
+            {
+                meterOperation = null;
+                if (active == null || readerBusy || draggingMeter) return;
+                var target = pendingMeterTarget;
+                pendingMeterTarget = null;
+                if (target.HasValue && target.Value != active.Position) await Navigate(target.Value);
+            }), DispatcherPriority.Background);
+        }
+
+        private void CancelMeterNavigation()
+        {
+            if (meterOperation != null) meterOperation.Abort();
+            meterOperation = null;
+            pendingMeterTarget = null;
+            draggingMeter = false;
         }
 
         private void UpdateReaderDesign(string caption)
@@ -119,7 +133,8 @@ namespace Dafdefet
             readerSubtitle.Text = string.IsNullOrWhiteSpace(active.Author) ? caption : active.Author + "  ·  " + caption;
             StyleSpreadButton();
             if (readerMeter == null) return;
-            if (epub == null) readerMeter.IsDirectionReversed = IsPdfRtl;
+            readerMeter.IsDirectionReversed = epub == null ? IsPdfRtl :
+                Prefs.Direction == "rtl" || Prefs.Direction == "auto" && epub.IsRtl;
             if (pendingMeterTarget.HasValue) return;
             updatingMeter = true;
             readerMeter.Value = active.Position;

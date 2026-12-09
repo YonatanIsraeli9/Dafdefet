@@ -6,13 +6,18 @@ using System.Windows.Threading;
 
 namespace Dafdefet
 {
+    [Flags]
+    enum ReaderChange { None = 0, View = 1, Typography = 2, Width = 4, Direction = 8 }
+
     sealed partial class MainWindow
     {
         private bool settingsOpen;
         private Border settingsPane;
         private ScrollViewer settingsScroll;
         private SizeChangedEventHandler fitSettings;
-        private DispatcherTimer readerSettingsTimer, savePreferencesTimer;
+        private ReaderChange readerChanges;
+        private DispatcherOperation readerSettingsOperation;
+        private Action<int> selectSpreadSetting;
 
         private void Settings(bool reading)
         {
@@ -37,6 +42,7 @@ namespace Dafdefet
             fitSettings = null;
             settingsPane = null;
             settingsScroll = null;
+            selectSpreadSetting = null;
         }
 
         private void AttachSettings(double offset)
@@ -81,37 +87,38 @@ namespace Dafdefet
                     value => ApplyVisualPreference(() => Prefs.SimpleCovers = value == 1, covers: true)));
 
             SettingRow(controls, "פריסת קריאה", Segments(new[] { "רגילה", "שני עמודים" }, Prefs.TwoPages ? 1 : 0,
-                value => SetTwoPages(value == 1)));
+                value => SetTwoPages(value == 1), out selectSpreadSetting));
             if (!reading || pdf != null)
                 SettingRow(controls, "גלילת PDF בתצוגה רגילה", Segments(new[] { "עמוד בודד", "גלילה רציפה" },
                     Prefs.ContinuousPdf ? 1 : 0, value => ApplyVisualPreference(() => Prefs.ContinuousPdf = value == 1,
-                        layout: pdf != null && !Prefs.TwoPages)));
+                        readerChange: pdf != null && !Prefs.TwoPages ? ReaderChange.View : ReaderChange.None)));
             if (reading && epub == null)
             {
                 var order = new[] { "auto", "rtl", "ltr" };
                 var selection = Math.Max(0, Array.IndexOf(order, Prefs.Direction));
                 SettingRow(controls, "סדר העמודים", Choice("סדר העמודים", new[] { "אוטומטי", "מימין לשמאל", "משמאל לימין" },
-                    selection, value => ApplyVisualPreference(() => Prefs.Direction = order[value], layout: true)));
+                    selection, value => ApplyVisualPreference(() => Prefs.Direction = order[value], readerChange: ReaderChange.Direction)));
             }
             if (!reading || epub != null)
             {
                 controls.Children.Add(new Border { Height = 1, Background = border, Margin = new Thickness(0, 6, 0, 4) });
                 SettingRow(controls, "גלילה בתצוגה רגילה", Segments(new[] { "בתוך הפרק", "רציפה בין פרקים" },
-                    Prefs.ContinuousEpub ? 1 : 0, value => ApplyVisualPreference(() => Prefs.ContinuousEpub = value == 1, layout: true)));
+                    Prefs.ContinuousEpub ? 1 : 0, value => ApplyVisualPreference(() => Prefs.ContinuousEpub = value == 1,
+                        readerChange: Prefs.TwoPages ? ReaderChange.None : ReaderChange.View)));
                 SliderRow(controls, "גודל טקסט EPUB", 12, 40, 1, Prefs.TextSize,
-                    value => ApplyVisualPreference(() => Prefs.TextSize = (int)value, layout: true));
+                    value => ApplyVisualPreference(() => Prefs.TextSize = (int)value, readerChange: ReaderChange.Typography));
                 SliderRow(controls, "מרווח שורות", 1.1, 2.5, .05, Prefs.LineSpacing,
-                    value => ApplyVisualPreference(() => Prefs.LineSpacing = value, layout: true));
+                    value => ApplyVisualPreference(() => Prefs.LineSpacing = value, readerChange: ReaderChange.Typography));
                 SliderRow(controls, "רוחב קריאה", 340, 1100, 20, Prefs.PageWidth,
-                    value => ApplyVisualPreference(() => Prefs.PageWidth = (int)value, layout: true));
+                    value => ApplyVisualPreference(() => Prefs.PageWidth = (int)value, readerChange: ReaderChange.Width));
                 var fonts = new[] { "Georgia", "Segoe UI", "Arial", "David", "Times New Roman" };
                 var font = Math.Max(0, Array.IndexOf(fonts, Prefs.Font));
                 var directions = new[] { "auto", "rtl", "ltr" };
                 var direction = Math.Max(0, Array.IndexOf(directions, Prefs.Direction));
                 SettingRow(controls, "גופן", Choice("גופן", fonts, font,
-                    value => ApplyVisualPreference(() => Prefs.Font = fonts[value], layout: true)));
+                    value => ApplyVisualPreference(() => Prefs.Font = fonts[value], readerChange: ReaderChange.Typography)));
                 SettingRow(controls, "כיוון טקסט", Choice("כיוון טקסט", new[] { "אוטומטי", "מימין לשמאל", "משמאל לימין" },
-                    direction, value => ApplyVisualPreference(() => Prefs.Direction = directions[value], layout: true)));
+                    direction, value => ApplyVisualPreference(() => Prefs.Direction = directions[value], readerChange: ReaderChange.Direction)));
             }
 
             var scrolling = new ScrollViewer { Content = controls, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -143,17 +150,11 @@ namespace Dafdefet
             frame.Effect = popoverShadow;
         }
 
-        private void ApplyVisualPreference(Action change, bool palette = false, bool layout = false, bool covers = false,
-            bool immediate = false)
+        private void ApplyVisualPreference(Action change, bool palette = false, bool covers = false,
+            ReaderChange readerChange = ReaderChange.None)
         {
             change();
-            if (savePreferencesTimer == null)
-            {
-                savePreferencesTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(280) };
-                savePreferencesTimer.Tick += delegate { savePreferencesTimer.Stop(); Save(false); };
-            }
-            savePreferencesTimer.Stop();
-            savePreferencesTimer.Start();
+            ScheduleSave(280);
             ApplyBlueLightFilter();
             if (palette)
             {
@@ -162,32 +163,70 @@ namespace Dafdefet
             }
             if (active != null)
             {
-                if (layout) ScheduleReaderSettings(immediate);
+                readerChanges |= readerChange;
+                QueueReaderSettings();
             }
-            else if (covers) RenderCards();
+            else if (covers)
+            {
+                shelfCards.Clear();
+                RenderCards();
+            }
         }
 
-        private void ScheduleReaderSettings(bool immediate)
+        private void QueueReaderSettings()
         {
-            if (readerSettingsTimer == null)
-            {
-                readerSettingsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(85) };
-                readerSettingsTimer.Tick += delegate { RefreshReaderSettings(); };
-            }
-            if (immediate && !readerBusy) RefreshReaderSettings();
-            else readerSettingsTimer.Start();
+            if (active == null || readerBusy || readerChanges == ReaderChange.None || readerSettingsOperation != null) return;
+            readerSettingsOperation = Dispatcher.BeginInvoke(new Action(RefreshReaderSettings), DispatcherPriority.Background);
+        }
+
+        private void CancelReaderSettings()
+        {
+            if (readerSettingsOperation != null) readerSettingsOperation.Abort();
+            readerSettingsOperation = null;
+            readerChanges = ReaderChange.None;
         }
 
         private async void RefreshReaderSettings()
         {
-            if (readerBusy) return;
-            readerSettingsTimer.Stop();
-            if (active == null) return;
-            CapturePosition();
-            await Navigate(active.Position, active.Offset, active.Horizontal, fullChapter: active.FullChapterOffset);
+            readerSettingsOperation = null;
+            if (active == null || readerBusy) return;
+            var changes = readerChanges;
+            readerChanges = ReaderChange.None;
+            if ((changes & ReaderChange.View) != 0 && ReaderViewMatchesPreferences()) changes &= ~ReaderChange.View;
+            if (changes == ReaderChange.None) return;
+            try
+            {
+                if (pdf != null && (changes & ReaderChange.View) == 0)
+                {
+                    UpdatePdfDirection();
+                    return;
+                }
+                if (epub != null && (changes & (ReaderChange.View | ReaderChange.Direction)) == 0 &&
+                    ReflowEpub(changes))
+                    return;
+                CapturePosition();
+                await RunNavigation(active.Position, active.Offset, active.Horizontal, fullChapter: active.FullChapterOffset,
+                    reuseChapter: changes == ReaderChange.View, readingAnchor: CaptureEpubAnchor());
+            }
+            catch (Exception ex) { Notify("עדכון תצוגת הקריאה נכשל. " + ex.Message); }
+        }
+
+        private bool ReaderViewMatchesPreferences()
+        {
+            if (epub != null)
+                return Prefs.TwoPages ? epubSpread != null :
+                    epubSpread == null && (continuousView != null) == Prefs.ContinuousEpub;
+            return (continuousPdfView != null) == (Prefs.ContinuousPdf && !Prefs.TwoPages) &&
+                pdfSpread == (Prefs.TwoPages && active.Units > 1);
         }
 
         private WrapPanel Segments(string[] labels, int initial, Action<int> changed)
+        {
+            Action<int> select;
+            return Segments(labels, initial, changed, out select);
+        }
+
+        private WrapPanel Segments(string[] labels, int initial, Action<int> changed, out Action<int> select)
         {
             var group = new WrapPanel();
             var buttons = new Button[labels.Length];
@@ -219,6 +258,7 @@ namespace Dafdefet
                 group.Children.Add(button);
             }
             paint();
+            select = value => { current = value; paint(); };
             return group;
         }
 

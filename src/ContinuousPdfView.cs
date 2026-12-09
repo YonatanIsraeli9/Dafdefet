@@ -119,6 +119,22 @@ namespace Dafdefet
             Canvas.SetTop(image, tops[index]);
         }
 
+        public void ShowPreview(int index, BitmapImage bitmap)
+        {
+            CreateImage(index).Source = bitmap;
+            renderedWidths[index] = bitmap.PixelWidth;
+        }
+
+        private Image CreateImage(int index)
+        {
+            var image = new Image { Stretch = Stretch.Fill, Effect = shadow };
+            AutomationProperties.SetName(image, "עמוד " + (index + 1));
+            ArrangePage(index, image);
+            photos.Add(index, image);
+            pages.Children.Add(image);
+            return image;
+        }
+
         private async void RefreshPages()
         {
             if (closed) return;
@@ -143,19 +159,13 @@ namespace Dafdefet
                 int available;
                 if (renderedWidths.TryGetValue(index, out available) && available >= requested) continue;
                 Image image;
-                if (!photos.TryGetValue(index, out image))
-                {
-                    image = new Image { Stretch = Stretch.Fill, Effect = shadow };
-                    AutomationProperties.SetName(image, "עמוד " + (index + 1));
-                    ArrangePage(index, image);
-                    photos.Add(index, image);
-                    pages.Children.Add(image);
-                }
+                if (!photos.TryGetValue(index, out image)) image = CreateImage(index);
                 rendering = true;
                 try
                 {
                     var bitmap = await renderPage(index, requested);
-                    if (!closed && photos.ContainsKey(index))
+                    Image live;
+                    if (!closed && photos.TryGetValue(index, out live) && ReferenceEquals(live, image))
                     {
                         renderedWidths[index] = requested;
                         image.Source = bitmap;

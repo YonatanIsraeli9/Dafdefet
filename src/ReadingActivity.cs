@@ -62,7 +62,7 @@ namespace Dafdefet
                 AddReadingSeconds(last.Date, wholeSeconds - before);
             }
             readingStarted = through;
-            Save(false);
+            ScheduleSave(280);
         }
 
         private void AddReadingSeconds(DateTime day, int seconds)

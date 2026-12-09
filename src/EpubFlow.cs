@@ -36,10 +36,13 @@ namespace Dafdefet
         private readonly Action<string> navigate;
         private readonly Preferences prefs;
         private readonly List<Image> illustrations = new List<Image>();
+        private readonly List<Tuple<Paragraph, double>> headings = new List<Tuple<Paragraph, double>>();
         private readonly Brush accent;
         private readonly bool rtl;
         public FlowDocument Document { get; private set; }
         public Dictionary<string, FrameworkContentElement> Anchors { get; private set; }
+        public bool HasIllustrations { get { return illustrations.Count != 0; } }
+        public bool IsHighlighted { get; set; }
 
         public EpubFlow(EpubBook book, int index, XElement body, Preferences prefs, Brush paperText, Brush accent, Action<string> navigate)
         {
@@ -104,7 +107,9 @@ namespace Dafdefet
                     if (name.Length == 2 && name[0] == 'h' && char.IsDigit(name[1]))
                     {
                         block.FontWeight = FontWeights.Bold;
-                        block.FontSize *= name == "h1" ? 1.55 : 1.26;
+                        var scale = name == "h1" ? 1.55 : 1.26;
+                        block.FontSize = prefs.TextSize * scale;
+                        headings.Add(Tuple.Create(block, scale));
                         block.Margin = new Thickness(0, 17, 0, 10);
                         block.KeepWithNext = true;
                     }
@@ -166,7 +171,7 @@ namespace Dafdefet
             var block = new Paragraph
             {
                 FlowDirection = Flow(direction), TextAlignment = TextAlignment.Left,
-                FontSize = prefs.TextSize, Margin = new Thickness(0, 0, 0, 13), LineHeight = prefs.TextSize * prefs.LineSpacing
+                Margin = new Thickness(0, 0, 0, 13)
             };
             Anchor(element, block);
             return block;
@@ -244,6 +249,17 @@ namespace Dafdefet
         }
 
         private static FlowDirection Flow(bool direction) { return direction ? FlowDirection.RightToLeft : FlowDirection.LeftToRight; }
+
+        public void ApplyTypography()
+        {
+            if (Document.FontSize != prefs.TextSize)
+            {
+                Document.FontSize = prefs.TextSize;
+                foreach (var heading in headings) heading.Item1.FontSize = prefs.TextSize * heading.Item2;
+            }
+            if (Document.FontFamily.Source != prefs.Font) Document.FontFamily = new FontFamily(prefs.Font);
+            Document.LineHeight = prefs.TextSize * prefs.LineSpacing;
+        }
 
         public void FitPageIllustrations(double width, double height)
         {

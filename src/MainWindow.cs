@@ -93,7 +93,7 @@ namespace Dafdefet
             {
                 using (icon) Icon = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
             }
-            saveTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+            saveTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background);
             saveTimer.Tick += delegate { saveTimer.Stop(); Save(false); };
             InitializePaletteResources();
             ConfigureReadingActivity();
@@ -102,8 +102,8 @@ namespace Dafdefet
                 StopReadingTime();
                 CapturePosition();
                 saveTimer.Stop();
-                if (savePreferencesTimer != null) savePreferencesTimer.Stop();
-                if (readerSettingsTimer != null) readerSettingsTimer.Stop();
+                CancelReaderSettings();
+                CancelMeterNavigation();
                 Save(true);
             };
             Closed += delegate
@@ -303,6 +303,13 @@ namespace Dafdefet
                 if (showError) MessageBox.Show(this, ex.Message, "שמירת הספרייה נכשלה", MessageBoxButton.OK, MessageBoxImage.Error);
                 else Notify("שמירת הספרייה נכשלה. " + ex.Message);
             }
+        }
+
+        private void ScheduleSave(int milliseconds = 650)
+        {
+            saveTimer.Stop();
+            saveTimer.Interval = TimeSpan.FromMilliseconds(milliseconds);
+            saveTimer.Start();
         }
 
         private async void SelectFiles()

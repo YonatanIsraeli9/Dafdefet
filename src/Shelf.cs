@@ -33,7 +33,8 @@ namespace Dafdefet
                 book.Title = title;
                 book.Author = author;
                 Save(false);
-                ShowLibrary();
+                shelfCards.Remove(book);
+                RefreshShelf();
             }));
             menu.Items.Add(Menu("בחירת תמונה לכריכה", () => SelectCover(book)));
             var move = new MenuItem { Header = "העברה לאוסף" };
@@ -57,7 +58,14 @@ namespace Dafdefet
             {
                 if (MessageBox.Show(this, "להסיר את ״" + book.Title + "״ ואת הסימניות שלו מהספרייה?", "הסרת ספר",
                     MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-                try { library.Remove(book); thumbnails.Remove(book.Id); unavailableCovers.Remove(book.Id); ShowLibrary(); }
+                try
+                {
+                    library.Remove(book);
+                    shelfCards.Remove(book);
+                    thumbnails.Remove(book.Id);
+                    unavailableCovers.Remove(book.Id);
+                    RefreshShelf();
+                }
                 catch (Exception ex) { Notify(ex.Message); }
             }));
             return menu;
@@ -95,7 +103,7 @@ namespace Dafdefet
             }
             library.Data.Collections.Add(name);
             Save(false);
-            ShowLibrary();
+            RefreshShelf();
             Notify("האוסף ״" + name + "״ נוצר. אפשר לשייך אליו ספר מתפריט האפשרויות של הספר.");
         }
 
@@ -151,7 +159,7 @@ namespace Dafdefet
             collection = name;
             foreach (var book in library.Data.Books.Where(b => b.Collection == old)) book.Collection = collection;
             Save(false);
-            ShowLibrary();
+            RefreshShelf();
         }
 
         private TextBlock ShowCollectionDialog(string title, string message, Button action, Button alternate, TextBox input,

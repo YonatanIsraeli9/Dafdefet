@@ -215,6 +215,7 @@ namespace Dafdefet
                 "Existing books use chapter-by-chapter mode");
             Require(chapterOnly.VerticalOffset > 0 && Math.Abs(chapterOnly.VerticalOffset / chapterOnly.ScrollableHeight - .37) < .03,
                 "Restore reading offset saved by the previous version");
+            await VerifyEpubSettings(reader, saved);
             var settings = typeof(MainWindow).GetMethod("Settings", flags);
             var settingsPanel = typeof(MainWindow).GetField("settingsPane", flags);
             var viewer = typeof(MainWindow).GetField("textViewer", flags);
@@ -259,6 +260,8 @@ namespace Dafdefet
 
             // Scroll normally from the second chapter into the next one, then into a chapter loaded on demand.
             var pages = (StackPanel)view.Content;
+            for (var i = 0; i < 40 && pages.Children.OfType<FlowDocumentScrollViewer>().Count() < 3; i++)
+                await Task.Delay(20);
             var oldHeight = pages.Children.OfType<FlowDocumentScrollViewer>().Last().TranslatePoint(new Point(), pages).Y;
             view.ScrollToVerticalOffset(oldHeight + 45);
             await Ready(reader);
@@ -296,14 +299,16 @@ namespace Dafdefet
             Require(reader.Title.Contains(savedPdf.Title) && !(scroller.GetValue(reader) is ContinuousEpubView),
                 "Open PDF with its own viewport");
             var meter = (Slider)typeof(MainWindow).GetField("readerMeter", flags).GetValue(reader);
-            meter.Value = 1;
-            for (var i = 0; i < 20 && savedPdf.Position != 1; i++) await Task.Delay(45);
-            Require(savedPdf.Position == 1, "Reader progress control can jump to the next PDF page");
+            var renderVersion = typeof(MainWindow).GetField("renderVersion", flags);
+            var beforeMeter = (int)renderVersion.GetValue(reader);
+            await Measure(reader, "PDF progress control", () => { meter.Value = 2; meter.Value = 1; }, () => savedPdf.Position == 1);
+            Require((int)renderVersion.GetValue(reader) == beforeMeter + 1, "Progress changes in the same input batch open only the final page");
             var header = (Border)typeof(MainWindow).GetField("header", flags).GetValue(reader);
             var spreadToggle = FindVisual<Button>(header, button => AutomationProperties.GetName(button) == "תצוגת שני עמודים");
             Press(spreadToggle);
             var pair = await CheckPdfPages(reader, flags, savedPdf, 1, "עמוד 1", "עמוד 2");
             Require(AutomationProperties.GetItemStatus(spreadToggle) == "פעיל", "PDF toolbar indicates spread mode");
+            await VerifyPdfDirection(reader, savedPdf, pair);
             var turn = typeof(MainWindow).GetMethod("MoveUnit", flags);
             turn.Invoke(reader, new object[] { 1 });
             await CheckPdfPages(reader, flags, savedPdf, 2, "עמוד 3", "עמוד 4");
@@ -312,10 +317,12 @@ namespace Dafdefet
             reader.Width = Math.Min(reader.Width, 1100);
             await Ready(reader);
             var zoom = typeof(MainWindow).GetMethod("ZoomPdf", flags);
-            zoom.Invoke(reader, new object[] { 2.5 });
-            var busy = typeof(MainWindow).GetField("readerBusy", flags);
-            for (var i = 0; i < 40 && (bool)busy.GetValue(reader); i++) await Task.Delay(40);
-            await Ready(reader);
+            var zoomView = scroller.GetValue(reader);
+            var beforeZoom = (Image[])typeof(MainWindow).GetField("pdfPages", flags).GetValue(reader);
+            var beforeWidth = beforeZoom[0].Width;
+            await Measure(reader, "PDF zoom", () => zoom.Invoke(reader, new object[] { 2.5 }),
+                () => ((Image[])typeof(MainWindow).GetField("pdfPages", flags).GetValue(reader))[0].Width > beforeWidth * 2);
+            Require(ReferenceEquals(zoomView, scroller.GetValue(reader)), "PDF zoom keeps the scroll view while resolution improves");
             var zoomed = (ScrollViewer)scroller.GetValue(reader);
             zoomed.ScrollToHorizontalOffset(zoomed.ScrollableWidth * .4);
             zoomed.ScrollToVerticalOffset(zoomed.ScrollableHeight * .3);
@@ -346,7 +353,119 @@ namespace Dafdefet
             Require(strong.B < medium.B - 8 && medium.B < low.B - 8 && low.B < original.B - 8,
                 "Each blue light level is stronger on the PDF page");
             await VerifyContinuousPdf(reader, savedPdf, open, exit, flags, panel);
+            exit.Invoke(reader, null);
+            await VerifyShelfUpdates(reader, library);
             reader.Close();
+        }
+
+        private static async Task VerifyEpubSettings(MainWindow reader, Book book)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(MainWindow);
+            var paneField = type.GetField("settingsPane", flags);
+            var scroll = type.GetField("readingScroll", flags);
+            var flow = type.GetField("flow", flags);
+            var document = flow.GetValue(reader);
+            var original = (ScrollViewer)scroll.GetValue(reader);
+            var before = original.VerticalOffset;
+            var position = book.Position;
+            type.GetMethod("Settings", flags).Invoke(reader, new object[] { true });
+            await Ready(reader);
+            var pane = (Border)paneField.GetValue(reader);
+            await Measure(reader, "EPUB continuous on",
+                () => Press(SettingButton(pane, "גלילה בתצוגה רגילה", "רציפה בין פרקים")),
+                () => scroll.GetValue(reader) is ContinuousEpubView);
+            var continuous = (ContinuousEpubView)scroll.GetValue(reader);
+            var chapter = continuous.VisibleChapter();
+            Require(chapter.Index == position && Math.Abs(continuous.ChapterOffset(chapter) * chapter.Viewer.ActualHeight - before) < 1,
+                "Switch to continuous EPUB at the current place");
+            var reused = ReferenceEquals(document, chapter.Flow);
+            await Measure(reader, "EPUB continuous off",
+                () => Press(SettingButton(pane, "גלילה בתצוגה רגילה", "בתוך הפרק")),
+                () => !(scroll.GetValue(reader) is ContinuousEpubView));
+            var current = (ScrollViewer)scroll.GetValue(reader);
+            Require(Math.Abs(current.VerticalOffset - before) < 1, "EPUB round-trip keeps the same reading line");
+            var textSize = FindVisual<Slider>(pane, item => AutomationProperties.GetName(item) == "גודל טקסט EPUB");
+            var initial = textSize.Value;
+            await Measure(reader, "EPUB text size", () => textSize.Value = initial + 2,
+                () => ((EpubFlow)flow.GetValue(reader)).Document.FontSize == initial + 2);
+            var typographyReused = ReferenceEquals(current, scroll.GetValue(reader));
+            var paragraphs = ((EpubFlow)flow.GetValue(reader)).Document.Blocks.OfType<Paragraph>().ToArray();
+            Require(Math.Abs(paragraphs[0].FontSize - (initial + 2) * 1.55) < .001 && paragraphs[1].FontSize == initial + 2,
+                "Reflow keeps the sizing of EPUB headings and body text");
+            await Measure(reader, "EPUB text size reset", () => textSize.Value = initial,
+                () => ((EpubFlow)flow.GetValue(reader)).Document.FontSize == initial);
+            Require(reused && typographyReused && ReferenceEquals(current, scroll.GetValue(reader)),
+                "EPUB scrolling modes reuse the chapter and typography reflows the current viewer");
+            Require(book.Position == position, "EPUB settings keep the same chapter");
+            type.GetMethod("CloseSettings", flags).Invoke(reader, null);
+        }
+
+        private static async Task VerifyPdfDirection(MainWindow reader, Book book, Image[] original)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(MainWindow);
+            var pages = type.GetField("pdfPages", flags);
+            var scroll = type.GetField("readingScroll", flags);
+            var position = book.Position;
+            type.GetMethod("Settings", flags).Invoke(reader, new object[] { true });
+            await Ready(reader);
+            var pane = (Border)type.GetField("settingsPane", flags).GetValue(reader);
+            var order = FindVisual<ComboBox>(pane, item => AutomationProperties.GetName(item) == "סדר העמודים");
+            var selected = order.SelectedIndex;
+            await Measure(reader, "PDF page order", () => order.SelectedIndex = 2,
+                () => ((StackPanel)((ScrollViewer)scroll.GetValue(reader)).Content).FlowDirection == FlowDirection.LeftToRight);
+            var reused = ReferenceEquals(original, pages.GetValue(reader));
+            await Measure(reader, "PDF page order reset", () => order.SelectedIndex = selected,
+                () => ((StackPanel)((ScrollViewer)scroll.GetValue(reader)).Content).FlowDirection == FlowDirection.RightToLeft);
+            Require(reused && ReferenceEquals(original, pages.GetValue(reader)), "PDF page order keeps the rendered images");
+            Require(book.Position == position, "Changing PDF order preserves the page");
+            type.GetMethod("CloseSettings", flags).Invoke(reader, null);
+        }
+
+        private static async Task Measure(MainWindow reader, string name, Action action, Func<bool> changed)
+        {
+            var busy = typeof(MainWindow).GetField("readerBusy", BindingFlags.Instance | BindingFlags.NonPublic);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            action();
+            await Ready(reader);
+            while (watch.ElapsedMilliseconds < 5000 && (!changed() || (bool)busy.GetValue(reader)))
+            {
+                await Task.Delay(1);
+                await Ready(reader);
+            }
+            Require(changed() && !(bool)busy.GetValue(reader), name + " finishes");
+            Console.WriteLine("{0}: {1:F1} ms", name, watch.Elapsed.TotalMilliseconds);
+        }
+
+        private static async Task VerifyShelfUpdates(MainWindow reader, Library library)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(MainWindow);
+            var count = library.Data.Books.Count;
+            var simpleCovers = library.Data.Preferences.SimpleCovers;
+            library.Data.Preferences.SimpleCovers = true;
+            for (var i = 1; i <= 60; i++)
+                library.Data.Books.Add(new Book { Id = i.ToString("x64"), Title = (i % 2 == 0 ? "Alpha " : "Beta ") + i,
+                    Format = "EPUB", Author = "", Collection = "" });
+            type.GetMethod("ShowLibrary", flags).Invoke(reader, null);
+            await Ready(reader);
+            var root = reader.Content;
+            var cards = (WrapPanel)type.GetField("cards", flags).GetValue(reader);
+            var query = (TextBox)type.GetField("filterBox", flags).GetValue(reader);
+            var session = cards.Children.OfType<Border>().First(card =>
+                FindVisual<TextBlock>(card, text => text.Text == "Alpha 2") != null);
+            await Measure(reader, "Shelf filter (62 books)", () => query.Text = "Alpha", () => cards.Children.Count == 30);
+            Require(cards.Children.Contains(session), "Shelf filtering keeps matching cards");
+            await Measure(reader, "Shelf clear filter (62 books)", () => query.Text = "", () => cards.Children.Count == 62);
+            var recent = FindVisual<Button>(reader, button => Equals(button.Content, "נקראו לאחרונה"));
+            await Measure(reader, "Shelf recent tab (62 books)", () => Press(recent), () =>
+                (bool)type.GetField("recentlyOnly", flags).GetValue(reader));
+            Require(ReferenceEquals(root, reader.Content) && ReferenceEquals(query, type.GetField("filterBox", flags).GetValue(reader)),
+                "Shelf tabs keep the window and search controls");
+            library.Data.Books.RemoveRange(count, 60);
+            library.Data.Preferences.SimpleCovers = simpleCovers;
+            library.Save();
         }
 
         private static async Task VerifyContentsPanel(MainWindow reader, Book saved, ContinuousEpubView view, BindingFlags flags)
