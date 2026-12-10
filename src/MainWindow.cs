@@ -12,7 +12,8 @@ using System.Windows.Media;
 
 [assembly: System.Reflection.AssemblyTitle("Dafdefet")]
 [assembly: System.Reflection.AssemblyDescription("Hebrew EPUB and PDF reader")]
-[assembly: System.Reflection.AssemblyVersion("1.6.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.7.0")]
 
 namespace Dafdefet
 {
