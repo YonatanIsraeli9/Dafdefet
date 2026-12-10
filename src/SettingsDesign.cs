@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -11,7 +12,7 @@ namespace Dafdefet
 
     sealed partial class MainWindow
     {
-        private bool settingsOpen;
+        private bool settingsOpen, dismissSettingsOnMouseUp;
         private Border settingsPane;
         private ScrollViewer settingsScroll;
         private SizeChangedEventHandler fitSettings;
@@ -33,6 +34,32 @@ namespace Dafdefet
             settingsOpen = false;
             RemoveSettingsPane();
             if (active != null) FitReaderPanel();
+        }
+
+        private void OnSettingsMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ChangedButton != MouseButton.Left) return;
+            dismissSettingsOnMouseUp = false;
+            if (settingsPane == null || collectionDialog != null) return;
+
+            // Follow logical parents too: a settings ComboBox can place its list in a popup.
+            for (var element = e.OriginalSource as DependencyObject; element != null;)
+            {
+                if (ReferenceEquals(element, settingsPane)) return;
+                element = LogicalTreeHelper.GetParent(element) ??
+                    (element is Visual ? VisualTreeHelper.GetParent(element) : null);
+            }
+
+            dismissSettingsOnMouseUp = true;
+            e.Handled = true;
+        }
+
+        private void OnSettingsMouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ChangedButton != MouseButton.Left || !dismissSettingsOnMouseUp) return;
+            dismissSettingsOnMouseUp = false;
+            e.Handled = true;
+            if (settingsOpen) CloseSettings();
         }
 
         private void RemoveSettingsPane()

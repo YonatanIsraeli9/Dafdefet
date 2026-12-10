@@ -9,6 +9,7 @@ using System.Windows.Documents;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Automation;
+using System.Windows.Input;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Media;
@@ -269,6 +270,7 @@ namespace Dafdefet
             Require(chapterOnly.VerticalOffset > 0 && Math.Abs(chapterOnly.VerticalOffset / chapterOnly.ScrollableHeight - .37) < .03,
                 "Restore reading offset saved by the previous version");
             await VerifyEpubSettings(reader, saved);
+            await VerifySettingsDismissal(reader, saved);
             var settings = typeof(MainWindow).GetMethod("Settings", flags);
             var settingsPanel = typeof(MainWindow).GetField("settingsPane", flags);
             var viewer = typeof(MainWindow).GetField("textViewer", flags);
@@ -347,6 +349,7 @@ namespace Dafdefet
             Require(view.VisibleChapter().Index == 3 && Math.Abs(view.ChapterOffset(view.VisibleChapter()) - savedOffset) < .04,
                 "Restore the continuous reading location after reopening");
             await VerifyAppearance(reader, saved, "EPUB continuous");
+            await VerifySettingsDismissal(reader, saved);
             var navigate = typeof(MainWindow).GetMethod("Navigate", flags);
             await (Task)navigate.Invoke(reader, new object[] { 6, .97, 0.0, null, null, true });
             view = (ContinuousEpubView)scroller.GetValue(reader);
@@ -390,6 +393,7 @@ namespace Dafdefet
             await Ready(reader);
             Require(zoomed.HorizontalOffset > 0 && zoomed.VerticalOffset > 0, "Zoomed PDF has a position on both scroll axes");
             await VerifyAppearance(reader, savedPdf, "PDF spread");
+            await VerifySettingsDismissal(reader, savedPdf);
             zoom.Invoke(reader, new object[] { .4 });
             reader.Width = wide;
             Press(spreadToggle);
@@ -665,6 +669,71 @@ namespace Dafdefet
             await (Task)navigate.Invoke(reader, new object[] { mark.Position, mark.Offset, mark.Horizontal, null, null, mark.FullChapterOffset });
             Require(view.CurrentPage == 1 && Math.Abs(view.PageOffset - mark.Offset) < .03, "Navigate to a continuous PDF bookmark");
             await VerifyAppearance(reader, book, "PDF continuous");
+            await VerifySettingsDismissal(reader, book);
+        }
+
+        private static async Task VerifySettingsDismissal(MainWindow reader, Book book)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var window = typeof(MainWindow);
+            var settings = FindVisual<Button>((Border)window.GetField("header", flags).GetValue(reader),
+                button => AutomationProperties.GetName(button) == "הגדרות קריאה");
+            var previous = (Button)window.GetField("previous", flags).GetValue(reader);
+            var pane = window.GetField("settingsPane", flags);
+            var scrollField = window.GetField("readingScroll", flags);
+            var viewport = (ContentControl)window.GetField("viewport", flags).GetValue(reader);
+            var versionField = window.GetField("renderVersion", flags);
+
+            var close = new Action<Border>[]
+            {
+                frame =>
+                {
+                    Require(!SendMouse(frame, Mouse.PreviewMouseDownEvent) &&
+                        !SendMouse(frame, Mouse.PreviewMouseUpEvent) && ReferenceEquals(frame, pane.GetValue(reader)),
+                        "Clicking within the settings keeps them open");
+                    Require(SendMouse(previous, Mouse.PreviewMouseDownEvent) &&
+                        SendMouse(previous, Mouse.PreviewMouseUpEvent), "An outside click is consumed before it can turn a page");
+                },
+                _ => Press(settings),
+                frame =>
+                {
+                    var escape = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(reader),
+                        Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                    frame.RaiseEvent(escape);
+                    Require(escape.Handled, "Escape closes settings without reaching the reader");
+                }
+            };
+            foreach (var dismiss in close)
+            {
+                Press(settings);
+                await Ready(reader);
+                var frame = (Border)pane.GetValue(reader);
+                Require(frame != null, "Open reader settings before testing dismissal");
+                var scroll = (ScrollViewer)scrollField.GetValue(reader);
+                var horizontal = scroll.HorizontalOffset;
+                var vertical = scroll.VerticalOffset;
+                var content = viewport.Content;
+                var version = versionField.GetValue(reader);
+                var position = book.Position;
+                var offset = book.Offset;
+                var savedHorizontal = book.Horizontal;
+
+                dismiss(frame);
+                await Ready(reader);
+                Require(pane.GetValue(reader) == null && ReferenceEquals(content, viewport.Content) &&
+                    ReferenceEquals(scroll, scrollField.GetValue(reader)) && Equals(version, versionField.GetValue(reader)) &&
+                    scroll.HorizontalOffset == horizontal && scroll.VerticalOffset == vertical &&
+                    book.Position == position && book.Offset == offset && book.Horizontal == savedHorizontal,
+                    book.Format + " settings dismissal leaves the reader and reading location intact");
+            }
+        }
+
+        private static bool SendMouse(UIElement source, RoutedEvent routedEvent)
+        {
+            var input = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = routedEvent };
+            source.RaiseEvent(input);
+            return input.Handled;
         }
 
         private static async Task VerifyAppearance(MainWindow reader, Book book, string mode)

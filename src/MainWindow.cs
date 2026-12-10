@@ -113,6 +113,8 @@ namespace Dafdefet
             SourceInitialized += delegate { ApplyCaption(); };
             Loaded += delegate { WindowPlacement.CenterInWorkArea(this); };
             PreviewKeyDown += OnKey;
+            PreviewMouseDown += OnSettingsMouseDown;
+            PreviewMouseUp += OnSettingsMouseUp;
             DragOver += delegate(object sender, DragEventArgs e)
             {
                 e.Effects = !importing && collectionDialog == null && e.Data.GetDataPresent(DataFormats.FileDrop)
