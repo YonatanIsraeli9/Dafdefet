@@ -152,9 +152,6 @@ namespace Dafdefet
             viewport.PreviewMouseWheel += OnReaderWheel;
             readingArea = new Grid();
             readingArea.Children.Add(viewport);
-            shell.Children.Remove(warmingLayer);
-            Grid.SetRow(warmingLayer, 0);
-            readingArea.Children.Add(warmingLayer);
             Put(readerGrid, readingArea, 0, 1);
             body.Content = readerGrid;
             var initial = panelMode;
@@ -264,12 +261,12 @@ namespace Dafdefet
                     {
                         var currentPage = index - pdfSpreadStart;
                         var preview = currentPage >= 0 && currentPage < pdfPages.Length
-                            ? (BitmapImage)pdfPages[currentPage].Source : await RenderPdfPage(document, index, 768);
+                            ? OriginalRaster(pdfPages[currentPage]) : await RenderPdfPage(document, index, 768);
                         if (version != renderVersion || active != book) return;
                         CloseContinuousPdf();
                         var view = new ContinuousPdfView(ratios,
                             (page, width) => RenderPdfPage(document, page, width),
-                            error => Notify("טעינת עמוד נכשלה. " + error), cardShadow) { Background = paper };
+                            error => Notify("טעינת עמוד נכשלה. " + error), cardShadow, ShowRaster) { Background = paper };
                         continuousPdfView = view;
                         view.ShowPreview(index, preview);
                         pdfSpread = false;
@@ -424,7 +421,7 @@ namespace Dafdefet
                     new System.Xml.Linq.XElement("p", "לא ניתן להציג את הפרק הזה."));
             }
             return stillNeeded != null && !stillNeeded() ? null :
-                new EpubFlow(document, index, contents, Prefs, pageInk, accentText, href => Follow(index, href));
+                new EpubFlow(document, index, contents, Prefs, pageInk, accentText, href => Follow(index, href), ShowRaster);
         }
 
         private sealed class EpubReadingAnchor
@@ -813,7 +810,7 @@ namespace Dafdefet
                             continue;
                         var improved = await RenderPdfPage(document, first + i, requested);
                         if (revision != pdfResolutionVersion || !ReferenceEquals(pages, pdfPages)) break;
-                        if (improved.PixelWidth > image.PixelWidth) pages[i].Source = improved;
+                        if (improved.PixelWidth > image.PixelWidth) ShowRaster(pages[i], improved);
                     }
                 }
                 while (revision != pdfResolutionVersion && pdf != null);

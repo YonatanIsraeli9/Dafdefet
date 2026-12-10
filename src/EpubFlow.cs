@@ -34,6 +34,7 @@ namespace Dafdefet
         private readonly EpubBook book;
         private readonly string file;
         private readonly Action<string> navigate;
+        private readonly Action<Image, BitmapSource> showImage;
         private readonly Preferences prefs;
         private readonly List<Image> illustrations = new List<Image>();
         private readonly List<Tuple<Paragraph, double>> headings = new List<Tuple<Paragraph, double>>();
@@ -44,13 +45,15 @@ namespace Dafdefet
         public bool HasIllustrations { get { return illustrations.Count != 0; } }
         public bool IsHighlighted { get; set; }
 
-        public EpubFlow(EpubBook book, int index, XElement body, Preferences prefs, Brush paperText, Brush accent, Action<string> navigate)
+        public EpubFlow(EpubBook book, int index, XElement body, Preferences prefs, Brush paperText, Brush accent,
+            Action<string> navigate, Action<Image, BitmapSource> showImage = null)
         {
             this.book = book;
             this.file = book.Chapters[index].Path;
             this.prefs = prefs;
             this.accent = accent;
             this.navigate = navigate;
+            this.showImage = showImage;
             rtl = Direction(body, book.IsRtl);
             Anchors = new Dictionary<string, FrameworkContentElement>(StringComparer.Ordinal);
             Document = new FlowDocument
@@ -206,9 +209,11 @@ namespace Dafdefet
                     var image = Image(book.ReadImage(EpubBook.Resolve(file, source)), Math.Min(1800, decodeWidth), downscaleOnly: true);
                     if (image != null)
                     {
-                        var control = new Image { Source = image, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
+                        var control = new Image { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
                             FlowDirection = FlowDirection.LeftToRight,
                             MaxWidth = Math.Max(120, prefs.PageWidth - 115), MaxHeight = 620, ToolTip = alt };
+                        if (showImage == null) control.Source = image;
+                        else showImage(control, image);
                         illustrations.Add(control);
                         System.Windows.Automation.AutomationProperties.SetName(control, alt);
                         var inline = new InlineUIContainer(control);

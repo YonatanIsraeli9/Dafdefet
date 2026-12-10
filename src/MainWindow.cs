@@ -61,7 +61,6 @@ namespace Dafdefet
         private Preferences Prefs { get { return library.Data.Preferences; } }
         private Grid shell;
         private WrapPanel toolbar;
-        private Border warmingLayer;
         private ContentControl body;
         private TextBlock status;
         private WrapPanel cards;
@@ -114,6 +113,8 @@ namespace Dafdefet
             SourceInitialized += delegate { ApplyCaption(); };
             Loaded += delegate { WindowPlacement.CenterInWorkArea(this); };
             PreviewKeyDown += OnKey;
+            PreviewMouseDown += OnSettingsMouseDown;
+            PreviewMouseUp += OnSettingsMouseUp;
             DragOver += delegate(object sender, DragEventArgs e)
             {
                 e.Effects = !importing && collectionDialog == null && e.Data.GetDataPresent(DataFormats.FileDrop)
@@ -131,10 +132,15 @@ namespace Dafdefet
             if (paths.Length > 0) Loaded += async delegate { await Import(paths, true); };
         }
 
-        private static Brush Color(string hex)
+        private readonly Dictionary<string, SolidColorBrush> fixedBrushes = new Dictionary<string, SolidColorBrush>();
+
+        private Brush Color(string hex)
         {
-            var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-            brush.Freeze();
+            SolidColorBrush brush;
+            if (fixedBrushes.TryGetValue(hex, out brush)) return brush;
+            brush = PaletteBrush();
+            SetPaletteColor(brush, hex);
+            fixedBrushes.Add(hex, brush);
             return brush;
         }
 
@@ -265,28 +271,10 @@ namespace Dafdefet
             status.Visibility = Visibility.Collapsed;
             AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
             Put(shell, status, 2);
-            warmingLayer = AddWarmingLayer(shell);
             Content = shell;
-            ApplyCaption();
             ApplyBlueLightFilter();
+            ApplyCaption();
             AttachSettings(settingsOffset);
-        }
-
-        private Border AddWarmingLayer(Grid grid)
-        {
-            var layer = new Border { Background = Color("#44EAB326"), IsHitTestVisible = false,
-                Visibility = Visibility.Collapsed };
-            Grid.SetRow(layer, 1);
-            Panel.SetZIndex(layer, 10);
-            grid.Children.Add(layer);
-            return layer;
-        }
-
-        private void ApplyBlueLightFilter()
-        {
-            var level = Prefs.FilterLevel;
-            warmingLayer.Opacity = level / 3.0;
-            warmingLayer.Visibility = level > 0 && active != null ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void Notify(string text)
