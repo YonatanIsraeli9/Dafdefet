@@ -48,6 +48,7 @@ namespace Dafdefet
 
         private static async Task Run(string output)
         {
+            VerifyBlueLightCurve();
             var epubPath = Path.Combine(output, "sample.epub");
             var pdfPath = Path.Combine(output, "sample.pdf");
             CreateEpub(epubPath);
@@ -125,6 +126,39 @@ namespace Dafdefet
                 recovered.Data.Preferences.FilterLevel == 3, "Backup recovery and new settings");
         }
 
+        private static void VerifyBlueLightCurve()
+        {
+            const int count = 256;
+            var pixels = new byte[count * 4];
+            for (var blue = 0; blue < count; blue++)
+            {
+                pixels[blue * 4] = (byte)blue;
+                pixels[blue * 4 + 1] = 99;
+                pixels[blue * 4 + 2] = 171;
+                pixels[blue * 4 + 3] = 255;
+            }
+            var original = BitmapSource.Create(count, 1, 96, 96, PixelFormats.Bgra32, null, pixels, count * 4);
+            Require(ReferenceEquals(original, BlueLightFilter.Apply(original, 0)), "An inactive filter reuses the original raster");
+            for (var level = 1; level <= 3; level++)
+            {
+                var frame = BlueLightFilter.Apply(original, level);
+                frame.CopyPixels(pixels, count * 4, 0);
+                var transmission = Color.FromRgb(0, 0, BlueLightFilter.FilterBlue(255, level)).ScB;
+                for (var blue = 0; blue < count; blue++)
+                {
+                    var after = pixels[blue * 4];
+                    var legacy = (int)Math.Round(blue + (38 - blue) * (68 / 255.0) * level / 3);
+                    var expected = BlueLightFilter.FilterBlue((byte)blue, level);
+                    var exact = Color.FromScRgb(1, 0, 0, Color.FromRgb(0, 0, (byte)blue).ScB * transmission).B;
+                    Require(after <= Math.Min(blue, legacy) && after == expected && after == exact,
+                        string.Format("The filter maps blue {0} at level {1} to {2}, expected {3}, legacy {4}", blue, level, after, expected, legacy));
+                    Require(pixels[blue * 4 + 1] == 99 && pixels[blue * 4 + 2] == 171, "The filter preserves red and green");
+                }
+                Console.WriteLine("Filter level {0}: legacy white blue {1:F0}, linear white blue {2}", level,
+                    255 + (38 - 255) * (68 / 255.0) * level / 3, pixels[(count - 1) * 4]);
+            }
+        }
+
         private static async Task VerifyReaderWindow(Library library, Book saved)
         {
             var flags = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -132,7 +166,6 @@ namespace Dafdefet
             var exit = typeof(MainWindow).GetMethod("ExitReader", flags);
             var capture = typeof(MainWindow).GetMethod("CapturePosition", flags);
             var scroller = typeof(MainWindow).GetField("readingScroll", flags);
-            var filter = typeof(MainWindow).GetField("warmingLayer", flags);
             var moveBook = typeof(MainWindow).GetMethod("ReorderBook", flags);
             var bookmark = typeof(MainWindow).GetMethod("AddBookmark", flags);
             var area = new System.Drawing.Rectangle(-1920, 44, 1920, 960);
@@ -173,12 +206,20 @@ namespace Dafdefet
             var shelfPane = typeof(MainWindow).GetField("settingsPane", flags);
             shelfSettings.Invoke(reader, new object[] { false });
             await Ready(reader);
-            var shelfColor = ((SolidColorBrush)((Grid)reader.Content).Background).Color;
+            var shelfRoot = (Grid)reader.Content;
+            var shelfColor = ((SolidColorBrush)shelfRoot.Background).Color;
             Press(SettingButton((Border)shelfPane.GetValue(reader), "מסנן אור כחול", "חלש"));
             await Ready(reader);
-            var filteredShelf = ((SolidColorBrush)((Grid)reader.Content).Background).Color;
-            Require(library.Data.Preferences.FilterLevel == 1 && filteredShelf.B < shelfColor.B,
-                "The shelf palette reacts to the blue light setting");
+            Require(library.Data.Preferences.FilterLevel == 1 &&
+                ((SolidColorBrush)shelfRoot.Background).Color == BlueLightFilter.Apply(shelfColor, 1), "The shelf uses the calibrated filter");
+            bookMenu.IsOpen = true;
+            await Ready(reader);
+            collectionItem.IsSubmenuOpen = true;
+            await Ready(reader);
+            Require(ReferenceEquals(popupBorder.Background, bookMenu.Background) &&
+                ((SolidColorBrush)bookMenu.Background).Color == BlueLightFilter.Apply((Color)ColorConverter.ConvertFromString("#282D3A"), 1),
+                "Detached menus use the same palette and filter as the shelf");
+            bookMenu.IsOpen = false;
             Press(SettingButton((Border)shelfPane.GetValue(reader), "מסנן אור כחול", "כבוי"));
             await VerifyAppearance(reader, null, "Shelf");
             typeof(MainWindow).GetMethod("CloseSettings", flags).Invoke(reader, null);
@@ -265,9 +306,8 @@ namespace Dafdefet
             Require(visible.Index == 1 && visible.Viewer.ActualHeight > view.ViewportHeight * 2,
                 "Long chapters lay out fully in the continuous viewport");
             Require(Math.Abs(view.ChapterOffset(visible) - versionedOffset) < .05, "Preserve position when switching scroll modes");
-            var tint = (Border)filter.GetValue(reader);
-            Require(tint.Visibility == Visibility.Visible && !tint.IsHitTestVisible &&
-                ((SolidColorBrush)tint.Background).Color.B < 60, "Blue light filter reduces blue without blocking controls");
+            Require(((SolidColorBrush)((Grid)reader.Content).Background).Color ==
+                BlueLightFilter.Apply((Color)ColorConverter.ConvertFromString("#232631"), 2), "The same blue reduction covers the reader");
             await VerifyContentsPanel(reader, saved, view, flags);
 
             // Scroll normally from the second chapter into the next one, then into a chapter loaded on demand.
@@ -371,8 +411,9 @@ namespace Dafdefet
             Press(SettingButton(panel, "מסנן אור כחול", "חזק"));
             await Ready(reader);
             var strong = PaperPixel(reader, page);
-            Require(strong.B < medium.B - 8 && medium.B < low.B - 8 && low.B < original.B - 8,
-                "Each blue light level is stronger on the PDF page");
+            Require(new[] { low, medium, strong }.Select((color, index) => color.R == original.R && color.G == original.G &&
+                Math.Abs(color.B - BlueLightFilter.FilterBlue(original.B, index + 1)) <= 1).All(valid => valid),
+                "PDF paper uses the calibrated curve and preserves red and green");
             await VerifyContinuousPdf(reader, savedPdf, open, exit, flags, panel);
             exit.Invoke(reader, null);
             await VerifyShelfUpdates(reader, library);
@@ -633,7 +674,6 @@ namespace Dafdefet
             var library = (Library)type.GetField("library", flags).GetValue(reader);
             var preferences = library.Data.Preferences;
             var paneField = type.GetField("settingsPane", flags);
-            var tintField = type.GetField("warmingLayer", flags);
             var renderField = type.GetField("renderVersion", flags);
             var busyField = type.GetField("readerBusy", flags);
             var spreadField = type.GetField("epubSpread", flags);
@@ -663,18 +703,13 @@ namespace Dafdefet
             var themeLabels = new[] { "בהיר", "ספיה", "כהה" };
             var filterLabels = new[] { "כבוי", "חלש", "בינוני", "חזק" };
             var pageColors = new[] { "#F8F5EC", "#F5EFDF", "#232631" };
-            var shelfColors = new[,]
-            {
-                { "#F1EFE8", "#F3F0E5", "#F4F0E3", "#F6F1E0" },
-                { "#F1ECE2", "#F2ECE1", "#F3ECE0", "#F4ECDF" },
-                { "#1E212B", "#202229", "#222328", "#242426" }
-            };
+            var shelfColors = new[] { "#F1EFE8", "#F1ECE2", "#1E212B" };
             var themeTimes = new System.Collections.Generic.List<double>();
             var filterTimes = new System.Collections.Generic.List<double>();
             var stable = true;
             Func<int, int, bool, Task> change = async (theme, level, changingTheme) =>
             {
-                var expected = (Color)ColorConverter.ConvertFromString(book == null ? shelfColors[theme, level] : pageColors[theme]);
+                var expected = BlueLightFilter.Apply((Color)ColorConverter.ConvertFromString(book == null ? shelfColors[theme] : pageColors[theme]), level);
                 var button = SettingButton((Border)paneField.GetValue(reader), changingTheme ? "ערכת צבעים" : "מסנן אור כחול",
                     changingTheme ? themeLabels[theme] : filterLabels[level]);
                 var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -688,11 +723,9 @@ namespace Dafdefet
                     await Ready(reader);
                 }
                 (changingTheme ? themeTimes : filterTimes).Add(watch.Elapsed.TotalMilliseconds);
-                var tint = (Border)tintField.GetValue(reader);
                 var shown = (ScrollViewer)scrollField.GetValue(reader);
                 Require(((SolidColorBrush)((Grid)reader.Content).Background).Color == expected &&
-                    (book == null || tint.Opacity == level / 3.0 &&
-                        tint.Visibility == (level == 0 ? Visibility.Collapsed : Visibility.Visible)), mode + " appearance");
+                    preferences.FilterLevel == level, mode + " appearance");
                 if (changingTheme && level == originalLevel && theme != 1 && book != null && book.Format == "EPUB")
                     VerifyRenderedText((ContentControl)type.GetField("viewport", flags).GetValue(reader), theme == 2);
                 stable &= ReferenceEquals(root, reader.Content) && ReferenceEquals(pane, paneField.GetValue(reader)) &&

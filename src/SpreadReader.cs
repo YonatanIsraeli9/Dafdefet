@@ -260,8 +260,9 @@ namespace Dafdefet
             {
                 var panel = new Grid { Margin = new Thickness(i == 0 ? 0 : PdfPageGap, 0, 0, 0),
                     VerticalAlignment = VerticalAlignment.Top, Effect = cardShadow };
-                var page = new Image { Source = renders[i], Stretch = Stretch.Uniform,
+                var page = new Image { Stretch = Stretch.Uniform,
                     FlowDirection = FlowDirection.LeftToRight };
+                ShowRaster(page, renders[i]);
                 AutomationProperties.SetName(page, "עמוד " + (start + i + 1));
                 pdfPages[i] = page;
                 panel.Children.Add(page);

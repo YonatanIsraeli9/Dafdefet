@@ -81,7 +81,7 @@ namespace Dafdefet
                 {
                     Prefs.BlueLightLevel = value;
                     Prefs.BlueLightFilter = value > 0;
-                }, palette: active == null)));
+                }, filter: true)));
             if (!reading)
                 SettingRow(controls, "כריכות ספרים", Segments(new[] { "כריכה מקורית", "טקסט בלבד" }, Prefs.SimpleCovers ? 1 : 0,
                     value => ApplyVisualPreference(() => Prefs.SimpleCovers = value == 1, covers: true)));
@@ -150,17 +150,14 @@ namespace Dafdefet
             frame.Effect = popoverShadow;
         }
 
-        private void ApplyVisualPreference(Action change, bool palette = false, bool covers = false,
+        private void ApplyVisualPreference(Action change, bool palette = false, bool covers = false, bool filter = false,
             ReaderChange readerChange = ReaderChange.None)
         {
             change();
             ScheduleSave(280);
-            ApplyBlueLightFilter();
-            if (palette)
-            {
-                ApplyPalette();
-                ApplyCaption();
-            }
+            if (filter) ApplyBlueLightFilter();
+            if (palette || filter) ApplyPalette();
+            if (palette || filter) ApplyCaption();
             if (active != null)
             {
                 readerChanges |= readerChange;

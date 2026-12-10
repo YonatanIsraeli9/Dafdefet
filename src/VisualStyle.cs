@@ -27,8 +27,8 @@ namespace Dafdefet
         private Border header;
         private ControlTemplate buttonSkin, capsuleSkin;
         private static readonly Dictionary<string, Geometry> iconPaths = new Dictionary<string, Geometry>();
-        private static readonly DropShadowEffect cardShadow = Shadow(13, 4, .16);
-        private static readonly DropShadowEffect popoverShadow = Shadow(22, 7, .20);
+        private readonly DropShadowEffect cardShadow = Shadow(13, 4, .16);
+        private readonly DropShadowEffect popoverShadow = Shadow(22, 7, .20);
         private const string XamlNamespaces = @" xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
             xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'";
 
@@ -144,9 +144,9 @@ namespace Dafdefet
         {
             var dark = Prefs.Theme == "dark";
             var sepia = Prefs.Theme == "sepia";
-            backdrop.SetValue(PaletteColorProperty, FilteredColor(dark ? "#1E212B" : sepia ? "#F1ECE2" : "#F1EFE8", dark ? "#222328" : sepia ? "#F3ECE0" : "#F4F0E3"));
-            surface.SetValue(PaletteColorProperty, FilteredColor(dark ? "#282D3A" : sepia ? "#FBF6EC" : "#FAF8F2", dark ? "#2D3037" : sepia ? "#FCF5E7" : "#FBF7EB"));
-            headerFill.SetValue(PaletteColorProperty, FilteredColor(dark ? "#252935" : sepia ? "#F9F3E8" : "#FCFAF5", dark ? "#292B32" : sepia ? "#FBF3E3" : "#FCF8EB"));
+            SetPaletteColor(backdrop, dark ? "#1E212B" : sepia ? "#F1ECE2" : "#F1EFE8");
+            SetPaletteColor(surface, dark ? "#282D3A" : sepia ? "#FBF6EC" : "#FAF8F2");
+            SetPaletteColor(headerFill, dark ? "#252935" : sepia ? "#F9F3E8" : "#FCFAF5");
             SetPaletteColor(readerChrome, dark ? "#282D3A" : sepia ? "#F8F0E1" : "#FFFDF8");
             SetPaletteColor(ink, dark ? "#F4F0F9" : sepia ? "#3A3023" : "#27251F");
             SetPaletteColor(pageInk, dark ? "#EEEAF3" : sepia ? "#493F31" : "#39362E");
@@ -163,6 +163,11 @@ namespace Dafdefet
             SetPaletteColor(clockMark, dark ? "#B3DBCF" : "#32645B");
             SetPaletteColor(sparkFill, dark ? "#4A3D35" : "#F5E8D1");
             SetPaletteColor(sparkMark, dark ? "#F2CF99" : "#785322");
+            foreach (var brush in fixedBrushes) SetPaletteColor(brush.Value, brush.Key);
+            var shadowColor = FilterColor(ParseColor("#463926"));
+            cardShadow.Color = shadowColor;
+            popoverShadow.Color = shadowColor;
+            RefreshCoverGradients();
             ApplyScrollBarTheme(dark);
         }
 
@@ -175,9 +180,9 @@ namespace Dafdefet
             return brush;
         }
 
-        private static void SetPaletteColor(SolidColorBrush brush, string hex)
+        private void SetPaletteColor(SolidColorBrush brush, string hex)
         {
-            brush.SetValue(PaletteColorProperty, ParseColor(hex));
+            brush.SetValue(PaletteColorProperty, FilterColor(ParseColor(hex)));
         }
 
         private static Color ParseColor(string hex)
@@ -185,23 +190,9 @@ namespace Dafdefet
             return (Color)ColorConverter.ConvertFromString(hex);
         }
 
-        private Color FilteredColor(string normal, string medium)
-        {
-            var strength = Prefs.FilterLevel * .5;
-            var from = ParseColor(normal);
-            if (strength == 0) return from;
-            var to = ParseColor(medium);
-            Func<byte, byte, byte> mix = (a, b) => (byte)Math.Max(0, Math.Min(255,
-                a + Math.Round((b - a) * strength, MidpointRounding.AwayFromZero)));
-            return System.Windows.Media.Color.FromRgb(mix(from.R, to.R), mix(from.G, to.G), mix(from.B, to.B));
-        }
-
         private static DropShadowEffect Shadow(double radius, double depth, double opacity)
         {
-            var effect = new DropShadowEffect { Color = (Color)ColorConverter.ConvertFromString("#463926"),
-                BlurRadius = radius, ShadowDepth = depth, Direction = 270, Opacity = opacity };
-            effect.Freeze();
-            return effect;
+            return new DropShadowEffect { BlurRadius = radius, ShadowDepth = depth, Direction = 270, Opacity = opacity };
         }
 
         private Button WithIcon(string label, string glyph, Action action, bool primary = false, bool iconOnly = false)

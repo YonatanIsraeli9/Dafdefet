@@ -21,6 +21,18 @@ namespace Dafdefet
         private readonly SemaphoreSlim coverGeneration = new SemaphoreSlim(1);
         private readonly Dictionary<string, Task<BitmapImage>> pendingCovers = new Dictionary<string, Task<BitmapImage>>();
         private readonly HashSet<string> unavailableCovers = new HashSet<string>();
+        private readonly LinearGradientBrush[] coverGradients = new LinearGradientBrush[coverPalettes.GetLength(0)];
+
+        private void RefreshCoverGradients()
+        {
+            for (var i = 0; i < coverGradients.Length; i++)
+            {
+                var fill = coverGradients[i];
+                if (fill == null) continue;
+                fill.GradientStops[0].Color = FilterColor(ParseColor(coverPalettes[i, 0]));
+                fill.GradientStops[1].Color = FilterColor(ParseColor(coverPalettes[i, 1]));
+            }
+        }
 
         private static string DisplayTitle(Book book)
         {
@@ -30,8 +42,10 @@ namespace Dafdefet
         private Border Cover(Book book)
         {
             var variant = int.Parse(book.Id.Substring(0, 2), NumberStyles.HexNumber) % coverPalettes.GetLength(0);
-            var fill = new LinearGradientBrush((Color)ColorConverter.ConvertFromString(coverPalettes[variant, 0]),
-                (Color)ColorConverter.ConvertFromString(coverPalettes[variant, 1]), 107);
+            var fill = coverGradients[variant];
+            if (fill == null)
+                coverGradients[variant] = fill = new LinearGradientBrush(FilterColor(ParseColor(coverPalettes[variant, 0])),
+                    FilterColor(ParseColor(coverPalettes[variant, 1])), 107);
             var corner = new CornerRadius(14, 16, 16, 14);
             var canvas = new Grid();
             var cover = new Border { CornerRadius = corner, Child = canvas, Height = 210, Background = fill };
@@ -70,11 +84,17 @@ namespace Dafdefet
                 title.FontSize = Math.Max(14, Math.Min(22, cover.ActualWidth * .105));
                 title.MaxHeight = Math.Max(32, Math.Min(title.FontSize * 3.7, cover.ActualHeight - 53));
             };
+            RasterSlot artworkRaster = null;
             Action<BitmapImage> showArtwork = image =>
             {
                 if (image == null || Prefs.SimpleCovers) return;
-                artwork.Background = new ImageBrush(image) { Stretch = Stretch.Uniform, AlignmentX = AlignmentX.Center,
-                    AlignmentY = AlignmentY.Center };
+                if (artworkRaster == null)
+                {
+                    var brush = new ImageBrush { Stretch = Stretch.Uniform, AlignmentX = AlignmentX.Center, AlignmentY = AlignmentY.Center };
+                    artworkRaster = AttachRaster(artwork, bitmap => brush.ImageSource = bitmap);
+                    artwork.Background = brush;
+                }
+                artworkRaster.SetSource(image, Prefs.FilterLevel);
                 artwork.Visibility = Visibility.Visible;
                 fallback.Visibility = Visibility.Collapsed;
             };

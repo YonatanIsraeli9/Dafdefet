@@ -29,7 +29,7 @@ if (!$Smoke) {
     & (Join-Path $PSScriptRoot 'tools\New-AppIcon.ps1') -Path $icon
     $iconOptions += '/win32icon:' + $icon
 }
-& (Join-Path $framework 'csc.exe') /nologo @entry /platform:anycpu /optimize+ /utf8output "/out:$exe" @iconOptions @references @source
+& (Join-Path $framework 'csc.exe') /nologo @entry /platform:anycpu /optimize+ /unsafe /utf8output "/out:$exe" @iconOptions @references @source
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed (exit $LASTEXITCODE)." }
 Get-Item -LiteralPath $exe | Select-Object FullName, Length
 if ($Smoke) {

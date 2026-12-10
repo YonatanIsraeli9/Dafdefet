@@ -21,6 +21,7 @@ namespace Dafdefet
         private readonly Func<int, int, Task<BitmapImage>> renderPage;
         private readonly Action<string> report;
         private readonly Effect shadow;
+        private readonly Action<Image, BitmapSource> showImage;
         private bool rendering, closed, ready, fitWidth;
         private double zoom = 1, layoutWidth, layoutHeight;
 
@@ -29,12 +30,14 @@ namespace Dafdefet
         public double PageOffset { get { return Math.Max(0, Math.Min(1,
             (VerticalOffset - tops[CurrentPage]) / heights[CurrentPage])); } }
 
-        public ContinuousPdfView(double[] ratios, Func<int, int, Task<BitmapImage>> renderPage, Action<string> report, Effect shadow)
+        public ContinuousPdfView(double[] ratios, Func<int, int, Task<BitmapImage>> renderPage, Action<string> report, Effect shadow,
+            Action<Image, BitmapSource> showImage)
         {
             this.ratios = ratios;
             this.renderPage = renderPage;
             this.report = report;
             this.shadow = shadow;
+            this.showImage = showImage;
             widths = new double[ratios.Length];
             heights = new double[ratios.Length];
             tops = new double[ratios.Length];
@@ -119,9 +122,9 @@ namespace Dafdefet
             Canvas.SetTop(image, tops[index]);
         }
 
-        public void ShowPreview(int index, BitmapImage bitmap)
+        public void ShowPreview(int index, BitmapSource bitmap)
         {
-            CreateImage(index).Source = bitmap;
+            showImage(CreateImage(index), bitmap);
             renderedWidths[index] = bitmap.PixelWidth;
         }
 
@@ -168,7 +171,7 @@ namespace Dafdefet
                     if (!closed && photos.TryGetValue(index, out live) && ReferenceEquals(live, image))
                     {
                         renderedWidths[index] = requested;
-                        image.Source = bitmap;
+                        showImage(image, bitmap);
                     }
                 }
                 catch (Exception ex)
